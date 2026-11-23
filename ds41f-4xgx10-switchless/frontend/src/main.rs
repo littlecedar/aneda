@@ -125,6 +125,14 @@ fn serve(args: &[String]) {
     }
     let cfg = ServerConfig {
         model_name: opt(args, "--model-name").unwrap_or_else(|| "deepseek-v4.1-flash-uncensored".into()),
+        steer_model_name: opt(args, "--steer-model-name"),
+        // The `stats:` line's period; WEIGHTLESS_STATS_INTERVAL is the recipe's knob (the launcher
+        // passes no flag), --stats-interval-s overrides it, 0 turns the line off.
+        stats_interval: std::time::Duration::from_secs(parse_opt(
+            args,
+            "--stats-interval-s",
+            std::env::var("WEIGHTLESS_STATS_INTERVAL").ok().and_then(|v| v.parse().ok()).unwrap_or(60u64),
+        )),
         api_key,
         max_tokens_cap: parse_opt(args, "--max-tokens", 32768u32),
         default_effort: parse_opt(args, "--effort", 75i64).clamp(1, 100),
@@ -251,6 +259,7 @@ fn mock_engine(args: &[String]) {
         delay: std::time::Duration::from_millis(parse_opt(args, "--delay-ms", 5u64)),
         prefill_tok_per_s: parse_opt(args, "--prefill-tps", 20000f64),
         max_context: parse_opt(args, "--max-context", 1048576u32),
+        steer: args.iter().any(|a| a == "--steer"),
     };
     if let Err(e) = runtime().block_on(dsfront::mock::run(cfg)) {
         eprintln!("mock engine: {e}");

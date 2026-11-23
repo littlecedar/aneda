@@ -74,6 +74,7 @@ void apply_state(model::Model& m, const StateOp& o) {
 
 void apply_ops(model::Model& m, const Cmd& c) {
   if (c.slot >= 0) m.use_slot(c.slot);
+  m.use_steer(c.steer);  // GLP: the commands after this one steer (docs/glp.md)
   std::vector<int> pin;
   for (int i = 0; i < c.n_ops; ++i) {
     pin.push_back(c.ops[i].h);
@@ -444,6 +445,7 @@ std::vector<BatchEnd> batch_loop(model::Model& m, const Cmd& c, const std::vecto
       }
       b.tokens[r] = j == 0 ? e[k].token : -1 - last_row[k];  // the step before holds its row
       b.pos[r] = pos, b.slot[r] = e[k].slot, b.sess[r] = r, b.sp[r] = e[k].sp;
+      b.steer[r] = e[k].steer;
       s.ent[r] = k;
       last_row[k] = r;
       ++launched[k];

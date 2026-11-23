@@ -7,7 +7,7 @@
 
 namespace fe {
 
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;
 constexpr const char* kDefaultSocket = "/tmp/dsgb10-engine.sock";
 
 enum MsgType : uint16_t {
@@ -69,7 +69,9 @@ struct SubmitHeader {
   uint32_t prefix_hint;      // prompt tokens the front-end expects to match the session (advisory)
   uint32_t n_stop_ids;       // ids that end generation (EOS is in here)
   uint32_t n_prompt;         // >= 1
-  uint32_t reserved;
+  // GLP steering (docs/glp.md): 1 asks for the steered served name's projection, 0 for the stock path.
+  // v2 of the protocol, so an engine that cannot steer refuses the frame rather than serving it stock.
+  uint32_t steer;
 };
 
 struct Cancel {
@@ -87,6 +89,13 @@ struct HelloEngine {
   uint32_t eos_id;
   uint32_t max_sessions;  // resident sessions rank 0 can hold (advisory)
   uint32_t name_len;      // bytes of model/engine name that follow
+  uint32_t caps;          // EngineCaps: what this engine can do for the front-end
+};
+
+// HelloEngine::caps bits. A front-end configured for a capability the engine lacks refuses to start
+// rather than serving the request unsteered.
+enum EngineCaps : uint32_t {
+  kCapSteer = 1,  // a GLP vector is loaded: SubmitHeader::steer may be 1
 };
 
 enum TokensFlags : uint32_t {
@@ -131,11 +140,13 @@ static_assert(sizeof(HelloFe) == 8);
 static_assert(sizeof(SubmitHeader) == 72);
 static_assert(offsetof(SubmitHeader, temperature) == 32);
 static_assert(offsetof(SubmitHeader, n_prompt) == 64);
-static_assert(sizeof(HelloEngine) == 24);
+static_assert(sizeof(HelloEngine) == 28);
 static_assert(sizeof(TokensHeader) == 16);
 static_assert(sizeof(TopLogprob) == 8);
 static_assert(sizeof(ImageSpan) == 16);
 static_assert(sizeof(DoneHeader) == 56);
 static_assert(offsetof(DoneHeader, queue_us) == 24);
+static_assert(offsetof(HelloEngine, name_len) == 20);
+static_assert(offsetof(HelloEngine, caps) == 24);
 
 }  // namespace fe

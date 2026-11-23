@@ -4,7 +4,7 @@
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const DEFAULT_SOCKET: &str = "/tmp/dsgb10-engine.sock";
 /// Up to 100 image spans, plus room for a 1M-token prompt and framing.
 pub const MAX_FRAME: usize = crate::vision::MAX_IMAGES * crate::vision::MAX_IMAGE_ROWS * crate::vision::IMAGE_DIM * 2 + (8 << 20);
@@ -61,6 +61,8 @@ pub struct Submit {
     pub top_k: u32,
     pub max_new_tokens: u32,
     pub flags: u32,
+    /// GLP steering: 1 asks for the steered served name's projection, 0 for the stock path
+    pub steer: u32,
     pub n_top_logprobs: u32,
     pub prefix_hint: u32,
     pub stop_ids: Vec<u32>,
@@ -101,7 +103,12 @@ pub struct HelloEngine {
     pub eos_id: u32,
     pub max_sessions: u32,
     pub name: String,
+    /// EngineCaps: bit 0 (`CAP_STEER`) = a GLP vector is loaded and `Submit::steer` may be 1
+    pub caps: u32,
 }
+
+/// `HelloEngine::caps` bit 0: the engine can steer a request.
+pub const CAP_STEER: u32 = 1;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tokens {
@@ -190,7 +197,7 @@ impl Frame {
                 w.u64(s.req_id).u64(s.session_id).u64(s.base_session_id).u64(s.seed);
                 w.f32(s.temperature).f32(s.top_p).u32(s.top_k).u32(s.max_new_tokens);
                 w.u32(s.flags).u32(s.n_top_logprobs).u32(s.prefix_hint);
-                w.u32(s.stop_ids.len() as u32).u32(s.prompt.len() as u32).u32(0);
+                w.u32(s.stop_ids.len() as u32).u32(s.prompt.len() as u32).u32(s.steer);
                 w.u32s(&s.stop_ids).u32s(&s.prompt);
                 if let Some(img) = &s.images {
                     w.0.extend_from_slice(img);
@@ -210,7 +217,7 @@ impl Frame {
             Frame::HelloEngine(h) => {
                 let mut w = W::new(T_HELLO_ENGINE);
                 w.u32(h.version).u32(h.max_context).u32(h.vocab_size).u32(h.eos_id).u32(h.max_sessions);
-                w.u32(h.name.len() as u32);
+                w.u32(h.name.len() as u32).u32(h.caps);
                 w.0.extend_from_slice(h.name.as_bytes());
                 w.finish()
             }
@@ -264,7 +271,7 @@ impl Frame {
                 let prefix_hint = r.u32()?;
                 let n_stop = r.u32()? as usize;
                 let n_prompt = r.u32()? as usize;
-                r.u32()?;
+                let steer = r.u32()?;
                 let stop_ids = r.u32s(n_stop)?;
                 let prompt = r.u32s(n_prompt)?;
                 // vision: the image part, taken only when it is laid out as rank 0 requires it
@@ -300,6 +307,7 @@ impl Frame {
                     top_k,
                     max_new_tokens,
                     flags,
+                    steer,
                     n_top_logprobs,
                     prefix_hint,
                     stop_ids,
@@ -316,8 +324,9 @@ impl Frame {
                 let eos_id = r.u32()?;
                 let max_sessions = r.u32()?;
                 let n = r.u32()? as usize;
+                let caps = r.u32()?;
                 let name = String::from_utf8_lossy(r.bytes(n)?).into_owned();
-                Frame::HelloEngine(HelloEngine { version, max_context, vocab_size, eos_id, max_sessions, name })
+                Frame::HelloEngine(HelloEngine { version, max_context, vocab_size, eos_id, max_sessions, name, caps })
             }
             T_TOKENS => {
                 let req_id = r.u64()?;
@@ -419,6 +428,7 @@ mod tests {
             top_p: 1.0,
             top_k: 0,
             max_new_tokens: 8,
+            steer: 0,
             flags: FLAG_IMAGES,
             n_top_logprobs: 0,
             prefix_hint: 0,
@@ -454,6 +464,7 @@ mod tests {
             top_p: 1.0,
             top_k: 0,
             max_new_tokens: 8,
+            steer: 0,
             flags: FLAG_IMAGES,
             n_top_logprobs: 0,
             prefix_hint: 0,
@@ -485,12 +496,19 @@ mod tests {
     }
 
     #[test]
+    fn hello_engine_carries_caps() {
+        let h = HelloEngine { version: VERSION, max_context: 1 << 20, vocab_size: 100, eos_id: 1, max_sessions: 64, name: "engine".into(), caps: CAP_STEER };
+        assert_eq!(Frame::decode(T_HELLO_ENGINE, &Frame::HelloEngine(h.clone()).encode()[8..], |_| 0).unwrap(), Frame::HelloEngine(h));
+    }
+
+    #[test]
     fn roundtrip_and_layout() {
         let s = Submit {
             req_id: 7,
             session_id: 9,
             base_session_id: 3,
             seed: 42,
+            steer: 1,
             temperature: 0.5,
             top_p: 0.95,
             top_k: 20,
@@ -505,6 +523,10 @@ mod tests {
         let b = Frame::Submit(s.clone()).encode();
         assert_eq!(b.len(), 8 + 72 + 4 + 12); // header, SubmitHeader, stop id, prompt
         assert_eq!(u32::from_le_bytes(b[8 + 64..8 + 68].try_into().unwrap()), 3); // n_prompt at offset 64
+        // steer rides the old reserved word: offset 60, the last word of the SubmitHeader
+        assert_eq!(u32::from_le_bytes(b[8 + 60..8 + 64].try_into().unwrap()), 1);
+        let stock = Submit { steer: 0, ..s.clone() };
+        assert_eq!(Frame::decode(T_SUBMIT, &Frame::Submit(stock.clone()).encode()[8..], |_| 0).unwrap(), Frame::Submit(stock));
         // vision: the image part follows the prompt, and a reader (the mock engine) takes it back whole
         let mut part = Vec::new();
         part.extend_from_slice(&1u32.to_le_bytes()); // n images

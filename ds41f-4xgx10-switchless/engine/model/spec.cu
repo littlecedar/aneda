@@ -1114,6 +1114,9 @@ void Model::Impl::spec_fill(ops::StepIn& in, int mode, const SpecCfg& c) {
 }
 
 uint64_t Model::Impl::launch_spec(int R, int pos0, const int32_t* tokens, const Sampling& sp, const SpecCfg& c) {
+  // GLP (docs/glp.md): the spec graphs are captured unsteered at startup, so a steered request
+  // decodes through the plain steps (serve.cpp) and never reaches here.
+  if (cur_steer) die("model: a speculative step of a steered request");
   if (!spec) die("model: launch_spec without bind_spec");
   const int pos_last = pos0 + R - 1;
   if (R < 1 || R > kMaxSessRows || pos0 < 0 || pos_last >= slot_ctx_[cur_slot])  // the switch has kMaxSessRows bodies
@@ -1144,6 +1147,9 @@ uint64_t Model::Impl::launch_spec(int R, int pos0, const int32_t* tokens, const 
 }
 
 uint64_t Model::Impl::launch_verify(const Sampling& sp, const SpecCfg& c, int pos_bound) {
+  // GLP (docs/glp.md): the spec graphs are captured unsteered at startup, so a steered request
+  // decodes through the plain steps (serve.cpp) and never reaches here.
+  if (cur_steer) die("model: a speculative step of a steered request");
   if (!spec) die("model: launch_verify without bind_spec");
   if (pos_bound < 0) die("model: launch_verify(%d)", pos_bound);
   const uint64_t n = n_steps;
@@ -1219,6 +1225,9 @@ int Model::Impl::spec_batch_check(const SpecBatch& b, bool given) {
 }
 
 uint64_t Model::Impl::launch_spec_batch(const SpecBatch& b) {
+  // GLP (docs/glp.md): the spec graphs are captured unsteered at startup, so a steered request
+  // decodes through the plain steps (serve.cpp) and never reaches here.
+  if (cur_steer) die("model: a speculative step of a steered request");
   spec_batch_check(b, true);
   const uint64_t n = n_steps;
   if (n >= (uint64_t)ops::kInSlots) wait_done(n - ops::kInSlots);
@@ -1257,6 +1266,9 @@ uint64_t Model::Impl::launch_spec_batch(const SpecBatch& b) {
 }
 
 uint64_t Model::Impl::launch_verify_batch(const SpecBatch& b) {
+  // GLP (docs/glp.md): the spec graphs are captured unsteered at startup, so a steered request
+  // decodes through the plain steps (serve.cpp) and never reaches here.
+  if (cur_steer) die("model: a speculative step of a steered request");
   spec_batch_check(b, false);
   if (b.pos_bound < 0) die("model: launch_verify_batch(%d)", b.pos_bound);
   const uint64_t n = n_steps;
