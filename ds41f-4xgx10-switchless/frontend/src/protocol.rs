@@ -505,6 +505,20 @@ mod tests {
         let b = Frame::Submit(s.clone()).encode();
         assert_eq!(b.len(), 8 + 72 + 4 + 12); // header, SubmitHeader, stop id, prompt
         assert_eq!(u32::from_le_bytes(b[8 + 64..8 + 68].try_into().unwrap()), 3); // n_prompt at offset 64
+        // vision: the image part follows the prompt, and a reader (the mock engine) takes it back whole
+        let mut part = Vec::new();
+        part.extend_from_slice(&1u32.to_le_bytes()); // n images
+        part.extend_from_slice(&0u32.to_le_bytes()); // start token position
+        part.extend_from_slice(&3u32.to_le_bytes()); // rows
+        part.extend_from_slice(&7u64.to_le_bytes()); // content hash
+        part.extend(std::iter::repeat(7u8).take(3 * crate::vision::IMAGE_DIM * 2));
+        let si = Submit { flags: FLAG_KEEP | FLAG_IMAGES, images: Some(part.clone()), ..s.clone() };
+        let bi = Frame::Submit(si.clone()).encode();
+        assert_eq!((bi.len(), &bi[b.len()..]), (b.len() + part.len(), &part[..]));
+        assert_eq!(Frame::decode(T_SUBMIT, &bi[8..], |_| 0).unwrap(), Frame::Submit(si));
+        // without the flag, bytes after the prompt are a protocol error, as before
+        let stray = Submit { images: Some(part), ..s.clone() };
+        assert!(Frame::decode(T_SUBMIT, &Frame::Submit(stray).encode()[8..], |_| 0).unwrap_err().contains("trailing bytes"));
         assert_eq!(Frame::decode(T_SUBMIT, &b[8..], |_| 0).unwrap(), Frame::Submit(s));
         let d = Done {
             req_id: 1,
