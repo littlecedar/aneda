@@ -190,6 +190,8 @@ class Model {
   size_t code_head(int* raw_tiles = nullptr);
   // The Engram row store of this rank (owned by the caller).
   void set_engram(const engram::HashMap* map, engram::Store* store);
+  // That store, for the stats line (nullptr before set_engram, or with --no-engram).
+  const engram::Store* engram_store() const;
   // GLP steering (model/glp.h, docs/glp.md): the vector, uploaded once, layer L's direction at glp_dev +
   // L * kDim. Never set: every request runs the stock stream.
   void set_glp(const glp::Glp& g);

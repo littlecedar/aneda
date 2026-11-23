@@ -1332,10 +1332,13 @@ class Server {
   double st_since_ = 0;
   uint64_t st_reqs_[2] = {0, 0};  // [stock, steered]
   uint64_t st_in_ = 0, st_out_ = 0, st_verified_ = 0, st_accepted_ = 0;
+  uint64_t st_reused_ = 0;  // of st_in_: the prompt tokens the sessions' KV already held (Flight::q)
+  engram::StoreStats st_es_;  // the Engram store's counters at the last tick (the line's are per interval)
   void stats_note(const Flight& f) {
     if (!(o_.stats_every > 0)) return;
     ++st_reqs_[f.rq.steer ? 1 : 0];
     st_in_ += f.rq.h.n_prompt;
+    st_reused_ += (uint64_t)f.q;
     st_out_ += f.out.size();
     st_verified_ += f.de.verified, st_accepted_ += f.de.accepted;
   }
@@ -1351,15 +1354,23 @@ class Server {
     for (const auto& it : sess_)
       if (it.second.slot >= 0) kv += it.second.hist.size();
     const double util = slot_.empty() ? 0.0 : double(kv) / (double(slot_.size()) * double(o_.max_ctx));
-    // kv_hit and engram_hit are the Engram store's (main.cpp's), which the server has no handle on: not here
-    std::printf("stats: t=%.0f rank=0 tok_out=%llu tok_in=%llu kv_util=%.3f draft_accept=%.3f queue=%zu "
-                "reqs_stock=%llu reqs_steered=%llu\n",
+    // The Engram store's own counters (this rank's store; main.cpp's, held by the model): its hot-row
+    // cache's hit rate over the interval, and how much of it now holds a row. Null with --no-engram.
+    const engram::Store* es = m_.engram_store();
+    const engram::StoreStats e = es ? es->stats() : engram::StoreStats{};
+    const uint64_t e_lookups = e.lookups - st_es_.lookups, e_hits = e.hits - st_es_.hits;
+    st_es_ = e;
+    std::printf("stats: t=%.0f rank=0 tok_out=%llu tok_in=%llu kv_util=%.3f kv_hit=%.3f draft_accept=%.3f "
+                "queue=%zu engram_hit=%.3f engram_used=%.3f reqs_stock=%llu reqs_steered=%llu\n",
                 t - st_since_, (unsigned long long)st_out_, (unsigned long long)st_in_, util,
+                st_in_ ? double(st_reused_) / double(st_in_) : 0.0,
                 st_verified_ ? double(st_accepted_) / double(st_verified_) : 0.0, wait_.size(),
+                e_lookups ? double(e_hits) / double(e_lookups) : 0.0,
+                e.cache_slots ? double(e.cache_used) / double(e.cache_slots) : 0.0,
                 (unsigned long long)st_reqs_[0], (unsigned long long)st_reqs_[1]);
     std::fflush(stdout);
     st_since_ = t;
-    st_reqs_[0] = st_reqs_[1] = st_in_ = st_out_ = st_verified_ = st_accepted_ = 0;
+    st_reqs_[0] = st_reqs_[1] = st_in_ = st_out_ = st_verified_ = st_accepted_ = st_reused_ = 0;
   }
 
   void run() {
