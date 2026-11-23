@@ -1234,6 +1234,7 @@ void Model::set_engram(const engram::HashMap* map, engram::Store* store) {
   d_->emap = map;
   d_->store = store;
 }
+const engram::Store* Model::engram_store() const { return d_->store; }
 // GLP steering (model/glp.h): the table once, layer L's direction at glp_dev + L * kDim. A layer the file
 // does not steer gets a zero row, which the kernel would read only if the mask said to.
 void Model::set_glp(const glp::Glp& g) {
