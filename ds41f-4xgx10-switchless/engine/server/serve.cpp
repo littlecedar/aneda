@@ -510,6 +510,10 @@ class Server {
   // one is there), then the front-end's frames, then a run of the requests decoding (run).
   void loop() {
     while (!g_stop) {
+      // The stats line's own clock. It used to live in run(), which an idle server never reaches:
+      // with nothing in flight the loop only gets here every 250 ms (the pop below) and run() is
+      // never called, so the interval fired only under traffic.
+      stats_tick();
       sweep();
       Event e;
       if (!ready_.empty()) {
@@ -1374,7 +1378,6 @@ class Server {
   }
 
   void run() {
-    stats_tick();
     std::vector<Flight> fl;
     std::set<uint64_t> keep;
     std::deque<Flight> later;  // big_slots: flights that need a big slot while every one is in this run
