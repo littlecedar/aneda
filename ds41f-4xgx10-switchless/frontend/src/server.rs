@@ -120,6 +120,24 @@ impl Stats {
     }
 }
 
+/// The `stats:` line's clock. `Stats::maybe_emit` runs on the request path (chat_completions), so an
+/// idle front-end prints nothing: a serve idle since boot wrote no line in 6 h (2026-11-24). This
+/// task wakes at the interval and emits the same line; `WEIGHTLESS_STATS_INTERVAL=0` ends it on its
+/// first pass. Best-effort like the rest of the line: a poisoned lock is skipped, never fatal.
+pub async fn stats_clock(app: Arc<App>) {
+    loop {
+        let wait = match app.stats.lock() {
+            Ok(s) if s.every.is_zero() => return,
+            Ok(s) => s.every.saturating_sub(s.since.elapsed()).max(Duration::from_millis(100)),
+            Err(_) => Duration::from_secs(1),
+        };
+        tokio::time::sleep(wait).await;
+        if let Ok(mut s) = app.stats.lock() {
+            s.maybe_emit();
+        }
+    }
+}
+
 impl App {
     pub fn new(cfg: ServerConfig, tok: Arc<Tokenizer>, engine: EngineClient) -> Arc<App> {
         let think_end_id = tok.token_id("</think>");

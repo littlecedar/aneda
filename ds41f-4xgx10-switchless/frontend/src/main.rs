@@ -158,6 +158,9 @@ fn serve(args: &[String]) {
     runtime().block_on(async move {
         let engine = dsfront::engine::EngineClient::start(socket.into());
         let app = App::new(cfg, tok, engine);
+        // The stats line's clock (server::stats_clock): the emitters run on the request path, so
+        // without this an idle front-end writes no line at all.
+        tokio::spawn(dsfront::server::stats_clock(app.clone()));
         if let Some(t) = &table {
             eprintln!("{}", app.load_sessions(t, table_age_s));
         }
