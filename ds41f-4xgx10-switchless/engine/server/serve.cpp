@@ -1110,7 +1110,9 @@ class Server {
         first = m_.wait(k);
         tu.rows_ms += m_.last_gpu_ms();
         first_row = R - 1;
-        S->w = std::max(S->w, pos + R + (m_.spec() ? model::ops::kDrafts : 0));  // its draft's block keys
+        // its draft's block keys -- only when the rows step really went through spec (run_rows: a
+        // steered command takes the plain launch, so nothing of it is in the draft windows)
+        S->w = std::max(S->w, pos + R + (m_.spec() && !h.steer ? model::ops::kDrafts : 0));
       } else {
         c.op = kCmdPrefill;
         c.flags = (last ? kPfSample : 0) | (ced ? kPfCed : 0);

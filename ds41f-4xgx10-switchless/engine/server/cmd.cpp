@@ -126,7 +126,12 @@ uint64_t run_prefill(model::Model& m, const Cmd& c) {
 
 uint64_t run_rows(model::Model& m, const Cmd& c) {
   uint64_t n;
-  if (m.spec()) {  // the rows go into the draft module's windows too
+  // GLP (docs/glp.md): a steered command never takes the spec path. spec.cu's graphs are captured
+  // unsteered and its entry points refuse a steered step, and decode_one/decode_batch already keep a
+  // steered flight off it; this is the rows path they hand a short prompt to. Without the guard a
+  // steered prompt of at most --small-rows rows aborts the engine (measured 2026-11-24: "model: a
+  // speculative step of a steered request" on the OEA arm, a 5-token steered prompt).
+  if (m.spec() && !c.steer) {  // the rows go into the draft module's windows too
     model::SpecCfg sc;
     sc.max_drafts = 0;
     sc.pos_end = c.pos0 + c.rows + 1;
