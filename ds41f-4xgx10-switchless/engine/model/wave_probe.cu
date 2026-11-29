@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <vector>
 
+#include "common/log.h"
 #include "model/prefill.h"
 
 namespace model {
@@ -84,7 +85,7 @@ void Model::Impl::wave_probe(int L, int a, int M) {
     }
     CUDA_CHECK(cudaEventCreate(&t0));
     CUDA_CHECK(cudaEventCreate(&t1));
-    std::printf("rank %d: wave probe: priorities %d (normal) %d (higher) of [%d, %d]\n", rank, lo, (lo + hi) / 2, lo, hi);
+    lg::line(rank, lg::kInfo, "wave.priorities", "lo=%d normal=%d higher=%d hi=%d", lo, lo, (lo + hi) / 2, hi);
   }
   const ActSet live = act_get(p);
   cudaStream_t const st0 = st;
@@ -139,11 +140,10 @@ void Model::Impl::wave_probe(int L, int a, int M) {
     std::sort(v.begin(), v.end());
     med[c] = v[v.size() / 2];
   }
-  std::printf("rank %d: wave probe L=%d M=%d a=%d: ffn %.2f attn %.2f seq %.2f conc %.2f (ffn hi %.2f, attn hi %.2f) ms;"
-              " conc/seq %.3f %.3f %.3f\n",
-              rank, L, M, a, med[0], med[1], med[2], med[3], med[4], med[5], med[3] / med[2], med[4] / med[2],
-              med[5] / med[2]);
-  std::fflush(stdout);
+  lg::line(rank, lg::kInfo, "wave.probe",
+           "L=%d M=%d a=%d ffn_ms=%.2f attn_ms=%.2f seq_ms=%.2f conc_ms=%.2f ffn_hi_ms=%.2f attn_hi_ms=%.2f "
+           "conc_seq=%.3f conc_hi_seq=%.3f conc_hi_both=%.3f",
+           L, M, a, med[0], med[1], med[2], med[3], med[4], med[5], med[3] / med[2], med[4] / med[2], med[5] / med[2]);
 }
 
 }  // namespace model

@@ -123,6 +123,7 @@
 #include "comm/ring.h"
 #include "common/check.h"
 #include "common/keepfile.h"
+#include "common/log.h"
 #include "dspark/dspark.h"
 #include "engram/engram.h"
 #include "model/model.h"
@@ -560,8 +561,9 @@ size_t resident() {
 void mem_report(int rank, const char* when) {
   size_t dfree = 0, dtotal = 0;
   CUDA_CHECK(cudaMemGetInfo(&dfree, &dtotal));
-  std::printf("rank %d: %s; free device memory %.2f GiB, available host memory %.2f GiB, resident %.2f GiB\n", rank,
-              when, dfree / 1073741824.0, mem_available() / 1073741824.0, resident() / 1073741824.0);
+  char q[128];
+  lg::line(rank, lg::kInfo, "engine.mem", "free_gib=%.2f host_gib=%.2f resident_gib=%.2f msg=%s", dfree / 1073741824.0,
+           mem_available() / 1073741824.0, resident() / 1073741824.0, lg::quote(q, sizeof q, when));
 }
 
 }  // namespace
@@ -569,11 +571,11 @@ void mem_report(int rank, const char* when) {
 int main(int argc, char** argv) {
   setvbuf(stdout, nullptr, _IOLBF, 0);
   const Args a = parse(argc, argv);
+  lg::set_rank(a.rank);
   const double t0 = now_s();
-  std::printf("rank %d (%s): the fleet file %s; weights %s", a.rank, comm::fleet(a.fleet).rank[a.rank].name.c_str(),
-              comm::fleet(a.fleet).file.c_str(), a.weights.c_str());
-  if (!a.no_engram) std::printf("; Engram reads in batches of %d", a.engram_read_batch);
-  std::printf("\n");
+  lg::line(a.rank, lg::kInfo, "engine.start", "fleet_node=%s fleet_file=%s weights=%s engram_batch=%d",
+           comm::fleet(a.fleet).rank[a.rank].name.c_str(), comm::fleet(a.fleet).file.c_str(), a.weights.c_str(),
+           a.no_engram ? 0 : a.engram_read_batch);
   // 1. CUDA, and every allocation but the weights' arena, before any file is read (docs/findings.md)
   CUDA_CHECK(cudaSetDevice(0));
   CUDA_CHECK(cudaFree(nullptr));
@@ -605,7 +607,7 @@ int main(int argc, char** argv) {
     r2.port = ro.port + 1, r2.proxy_cpu = 6;
     ring2 = std::make_unique<comm::Ring>(r2);
   }
-  std::printf("rank %d: ring up after %.1f s\n", a.rank, now_s() - t0);
+  lg::line(a.rank, lg::kInfo, "engine.start", "ring_s=%.1f", now_s() - t0);
   // 3. weights (the DSpark blocks with --spec)
   dsw::WeightFile wf(a.weights, a.rank, comm::kRanks);  // refuses another rank's file
   dsw::LoadOptions lo;
@@ -619,7 +621,8 @@ int main(int argc, char** argv) {
     return true;
   };
   const dsw::LoadStats ls = wf.load(lo);
-  std::printf("rank %d: %.2f GiB of weights in %.1f s (%.2f GB/s)\n", a.rank, ls.bytes / 1073741824.0, ls.seconds, ls.gbps);
+  lg::line(a.rank, lg::kInfo, "engine.start", "weights_gib=%.2f seconds=%.1f gbps=%.2f", ls.bytes / 1073741824.0,
+           ls.seconds, ls.gbps);
   m.bind(wf, ring);
   if (ring2) m.bind_ring2(*ring2);
   // --draft-weights: another drafter's mtp.* (same shapes and formats) from its own rank file; embed and head
@@ -631,16 +634,16 @@ int main(int argc, char** argv) {
     dlo.threads = a.threads;
     dlo.select = [](const dsw::DeviceTensor& t) { return t.name.rfind("mtp.", 0) == 0; };
     const dsw::LoadStats ds = dwf->load(dlo);
-    std::printf("rank %d: drafter %s: %.2f GiB in %.1f s\n", a.rank, a.draft_weights.c_str(), ds.bytes / 1073741824.0,
-                ds.seconds);
+    lg::line(a.rank, lg::kInfo, "engine.start", "drafter=%s gib=%.2f seconds=%.1f", a.draft_weights.c_str(),
+             ds.bytes / 1073741824.0, ds.seconds);
   }
   if (a.spec) m.bind_spec(wf, dwf.get());
   if (!a.head_raw) {  // after bind_spec: DSpark's FP8 head comes from the raw one
     const double t1 = now_s();
     int raw = 0;
     const size_t hb = m.code_head(&raw);
-    std::printf("rank %d: the head coded in %.2f s: %.1f MB in place of %.1f (%d tiles raw)\n", a.rank, now_s() - t1,
-                hb / 1e6, (double)model::kVocabPart * model::kDim * 2 / 1e6, raw);
+    lg::line(a.rank, lg::kInfo, "engine.start", "head_s=%.2f head_mb=%.1f raw_mb=%.1f tiles_raw=%d", now_s() - t1, hb / 1e6,
+             (double)model::kVocabPart * model::kDim * 2 / 1e6, raw);
   }
   // GLP steering (docs/glp.md): WEIGHTLESS_STEER_PATH names a GGUF vector, WEIGHTLESS_STEER_ALPHA overrides
   // its alpha and WEIGHTLESS_STEER_LAYERS the steered layers ("1,2,3" or "1-39"). Every rank loads the same
@@ -658,9 +661,9 @@ int main(int argc, char** argv) {
       m.set_glp(g);
       steer_ok = true;
       if (const char* nv = getenv("WEIGHTLESS_STEER_MODEL"); nv && *nv) steer_name = nv;
-      if (a.rank == 0) std::printf("rank 0: GLP steering: %s in %.1f ms\n", gp, 1e3 * (now_s() - tg));
+      lg::line(a.rank, lg::kInfo, "glp.load", "path=%s ms=%.1f", gp, 1e3 * (now_s() - tg));
     } catch (const std::exception& e) {
-      std::fprintf(stderr, "main: GLP steering refused: %s\n", e.what());
+      lg::msg_at(a.rank, lg::kError, "glp.refused", e.what());
       std::exit(2);
     }
   }
@@ -687,8 +690,8 @@ int main(int argc, char** argv) {
     uint64_t all[4];
     ring.allgather_host(&mine, all, sizeof mine);
     if (a.rank == 0)
-      std::printf("free device memory after the prefill buffers, ranks 0-3: %.2f %.2f %.2f %.2f GiB\n",
-                  all[0] / 1073741824.0, all[1] / 1073741824.0, all[2] / 1073741824.0, all[3] / 1073741824.0);
+      lg::line(0, lg::kInfo, "engine.start", "free0_gib=%.2f free1_gib=%.2f free2_gib=%.2f free3_gib=%.2f",
+               all[0] / 1073741824.0, all[1] / 1073741824.0, all[2] / 1073741824.0, all[3] / 1073741824.0);
   }
   // 6. serve: nothing takes device memory after startup (DESIGN.md's hardening list: CUDA takes only free
   // pages, and the page cache grows into them). The spec step's graphs of every context bucket first, then
@@ -708,7 +711,8 @@ int main(int argc, char** argv) {
     // rank opens that file as it is; anything else starts clean and removes the kept files, as does
     // --keep-gib 0 (nothing kept, nothing taken back).
     const bool disk = a.disk_gib > 0 && !in_git_tree(disk_dir);
-    if (a.disk_gib > 0 && !disk) std::printf("rank %d: no disk tier: %s is in a git tree\n", a.rank, disk_dir.c_str());
+    if (a.disk_gib > 0 && !disk)
+      lg::line(a.rank, lg::kInfo, "engine.start", "disk=0 disk_dir=%s msg=\"the disk tier is in a git tree\"", disk_dir.c_str());
     if (disk) {
       const uint64_t fr = spill_free(disk_dir, disk_base), margin = 32ull << 30;
       size_t kbytes = 0;
@@ -718,7 +722,7 @@ int main(int argc, char** argv) {
       const double tk1 = now_s();
       const uint64_t gen = a.keep_gib > 0 ? m.state_kept_check(disk_base, id, a.keep_days * 86400, &kbytes, &why) : 0;
       const double tk2 = now_s();
-      if (!why.empty()) std::printf("rank %d: kept sessions: none reused (%s)\n", a.rank, why.c_str());
+      if (!why.empty()) lg::msg_at(a.rank, lg::kInfo, "engine.start", ("kept sessions: none reused (" + why + ")").c_str());
       const uint64_t mine[3] = {std::min<uint64_t>((uint64_t)(a.disk_gib * gib), fr > margin ? fr - margin : 0), gen,
                                 kbytes};
       uint64_t all[4][3];
@@ -729,16 +733,16 @@ int main(int argc, char** argv) {
       reuse = reuse && kbytes <= bytes;
       if (reuse) bytes = kbytes;
       if (bytes >= (1ull << 30)) m.state_disk(disk_base, bytes, 512ull << 20, reuse, id);
-      std::printf("session store's disk tier: %.1f GiB in %s (at most %.1f; free space less 32 GiB, ranks 0-3: "
-                  "%.0f %.0f %.0f %.0f GiB)\n", m.state_disk_capacity() / gib,
-                  m.state_disk_capacity() ? m.state_disk_path().c_str() : "(none)", a.disk_gib, all[0][0] / gib,
-                  all[1][0] / gib, all[2][0] / gib, all[3][0] / gib);
+      lg::line(a.rank, lg::kInfo, "engine.start",
+               "capacity_gib=%.1f disk_path=%s cap_gib=%.1f free0_gib=%.0f free1_gib=%.0f free2_gib=%.0f free3_gib=%.0f",
+               m.state_disk_capacity() / gib, m.state_disk_capacity() ? m.state_disk_path().c_str() : "(none)", a.disk_gib,
+               all[0][0] / gib, all[1][0] / gib, all[2][0] / gib, all[3][0] / gib);
       if (a.rank == 0)
-        std::printf("kept sessions: %s (generations of ranks 0-3: %016llx %016llx %016llx %016llx; the run id %016llx "
-                    "in %.1f ms, this rank's index checked in %.1f ms)\n",
-                    reuse && m.state_disk_capacity() ? "the files of the last planned stop are reused" : "none, a clean start",
-                    (unsigned long long)all[0][1], (unsigned long long)all[1][1], (unsigned long long)all[2][1],
-                    (unsigned long long)all[3][1], (unsigned long long)id, 1e3 * (tk1 - tk0), 1e3 * (tk2 - tk1));
+        lg::line(0, lg::kInfo, "engine.start",
+                 "reuse=%d gen0=%016llx gen1=%016llx gen2=%016llx gen3=%016llx run_id=%016llx ms=%.1f index_ms=%.1f",
+                 reuse && m.state_disk_capacity() ? 1 : 0, (unsigned long long)all[0][1], (unsigned long long)all[1][1],
+                 (unsigned long long)all[2][1], (unsigned long long)all[3][1], (unsigned long long)id, 1e3 * (tk1 - tk0),
+                 1e3 * (tk2 - tk1));
     }
     if (!m.state_disk_capacity()) {  // no disk tier: nothing kept stays
       std::error_code ec;
@@ -758,10 +762,11 @@ int main(int argc, char** argv) {
     for (const auto& r : all) pool = std::min(pool, r[2]);
     m.state_reserve(pool);
     if (a.rank == 0) {
-      std::printf("session store: %.2f GiB on every rank (at most %.1f; free device / available host memory before "
-                  "it, ranks 0-3:", m.state_capacity() / gib, a.session_gib);
-      for (const auto& r : all) std::printf(" %.2f / %.2f", r[0] / gib, r[1] / gib);
-      std::printf(" GiB, less a margin of %.1f and the Engram cache's %.1f)\n", margin / gib, cache / gib);
+      char fh[160], q[200];
+      size_t fl = 0;
+      for (const auto& r : all) fl += (size_t)std::snprintf(fh + fl, sizeof fh - fl, "%s%.2f/%.2f", fl ? " " : "", r[0] / gib, r[1] / gib);
+      lg::line(0, lg::kInfo, "engine.start", "capacity_gib=%.2f cap_gib=%.1f margin_gib=%.1f cache_gib=%.1f free_host=%s",
+               m.state_capacity() / gib, a.session_gib, margin / gib, cache / gib, lg::quote(q, sizeof q, fh));
     }
   }
   ring.barrier();
@@ -796,6 +801,8 @@ int main(int argc, char** argv) {
     so.spec_gate = a.spec_gate;
     so.profile_from_req = a.profile_from_req;
     so.steer_ok = steer_ok, so.steer_name = steer_name;
+    // The name the deployment serves (the recipe's served_model_name), not the fork's default.
+    if (const char* sv = getenv("SERVED_MODEL_NAME"); sv && *sv) so.name = sv;
     if (const char* sv = getenv("WEIGHTLESS_STATS_INTERVAL"); sv && *sv) so.stats_every = std::atof(sv);
     std::copy(a.spec_row_ms, a.spec_row_ms + model::ops::kDrafts + 1, so.spec_row_ms);
     const int rc = serve(m, ring, wd, so);

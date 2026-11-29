@@ -512,10 +512,8 @@ Ring::Ring(const Options& o) : impl_(new Impl) {
   });
   barrier();
   if (o.verbose || I.direct)
-    std::fprintf(stderr, "comm: rank %d (%s) up, region %zu bytes, cap %zu, mtu %d%s\n", I.rank,
-                 I.F ? I.F->rank[I.rank].name.c_str() : "loop", I.region.size, I.L.cap,
-                 128 << I.to_next[0].mtu,
-                 I.direct ? (I.merge ? ", direct to the opposite rank (no relays), merged small writes" : ", direct to the opposite rank (no relays)") : "");
+    lg::line(I.rank, lg::kInfo, "comm.up", "region_bytes=%zu cap=%zu mtu=%d direct=%d merge=%d", I.region.size, I.L.cap,
+             128 << I.to_next[0].mtu, I.direct ? 1 : 0, I.merge ? 1 : 0);
 }
 
 Ring::~Ring() {

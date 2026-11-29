@@ -144,14 +144,20 @@ impl Gate {
             return Err(format!("busy: in_flight {} waiting {} idle_s {}", s.in_flight, s.waiting, s.last.elapsed().as_secs()));
         }
         s.held = Some(Instant::now());
-        eprintln!("gate: holding requests (the ring is lent; no request for {} s)", s.last.elapsed().as_secs());
+        let idle_s = s.last.elapsed().as_secs().to_string();
+        crate::log::line("info", "front.gate", &[("held", "1"), ("idle_s", idle_s.as_str())]);
         Ok(())
     }
 
     pub fn release(&self) {
         let mut s = self.st.lock().unwrap();
         if let Some(t) = s.held.take() {
-            eprintln!("gate: released after {} s; {} requests waiting", t.elapsed().as_secs(), s.waiting);
+            let (held_s, waiting) = (t.elapsed().as_secs().to_string(), s.waiting.to_string());
+            crate::log::line(
+                "info",
+                "front.gate",
+                &[("held", "0"), ("held_s", held_s.as_str()), ("waiting", waiting.as_str())],
+            );
         }
     }
 
@@ -214,7 +220,8 @@ pub async fn admin(gate: Arc<Gate>, engine: EngineClient, path: PathBuf) -> std:
     }
     let l = UnixListener::bind(&path)?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    eprintln!("admin socket {}", path.display());
+    let socket = path.display().to_string();
+    crate::log::line("info", "front.admin", &[("socket", socket.as_str())]);
     loop {
         let (s, _) = l.accept().await?;
         let (gate, engine) = (gate.clone(), engine.clone());

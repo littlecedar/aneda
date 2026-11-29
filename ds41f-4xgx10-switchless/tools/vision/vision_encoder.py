@@ -22,6 +22,7 @@ import argparse
 import hashlib
 import json
 import os
+import signal
 import socket
 import socketserver
 import struct
@@ -89,8 +90,36 @@ _video_lock = threading.Lock()
 _last = time.time()
 
 
-def log(*x):
-    print(time.strftime("%H:%M:%S"), *x, flush=True)
+def _record(level, event, text, **fields):
+    """One line in the record grammar (engine/common/log.h, frontend/src/log.rs)."""
+    now = time.time()
+    ts = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + ".%03dZ" % int(now * 1000 % 1000)
+    node = os.environ.get("ANEDA_NODE_HOST") or socket.gethostname()
+    rank = os.environ.get("ANEDA_NODE_RANK") or "0"
+    quoted = text.replace("\\", "\\\\").replace('"', '\\"')
+    quoted = quoted.replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")
+    extra = "".join(f" {k}={v}" for k, v in fields.items())
+    print(f"ts={ts} level={level} node={node} rank={rank} src=vision event={event}{extra} "
+          f"msg=\"{quoted}\"", flush=True)
+
+
+def log(*x, event="vision.log"):
+    _record("info", event, " ".join(str(v) for v in x))
+
+
+_exit_recorded = False
+
+
+def _exit(code, text):
+    """One vision.exit record, best effort: a dead stdout must not block the exit."""
+    global _exit_recorded
+    if _exit_recorded:
+        return
+    _exit_recorded = True
+    try:
+        _record("info", "vision.exit", text, code=code)
+    except OSError:
+        pass
 
 
 def load():
@@ -369,10 +398,27 @@ def unloader():
                 log("idle: weights unloaded")
 
 
+def _stop(signum, _frame):
+    _exit(128 + signum, f"signal {signum}")
+    raise SystemExit(128 + signum)
+
+
 if __name__ == "__main__":
-    if os.environ.get("VISION_PRELOAD", "0") == "1":
-        load()
-    threading.Thread(target=unloader, daemon=True).start()
-    srv = S((a.host, a.port), H)
-    log(f"listening on {a.host}:{a.port}")
-    srv.serve_forever()
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    rc = 0
+    try:
+        if os.environ.get("VISION_PRELOAD", "0") == "1":
+            load()
+        threading.Thread(target=unloader, daemon=True).start()
+        srv = S((a.host, a.port), H)
+        log(f"listening on {a.host}:{a.port}", event="vision.start")
+        srv.serve_forever()
+    except SystemExit as exc:
+        rc = exc.code if isinstance(exc.code, int) else 1
+        raise
+    except BaseException:
+        rc = 1
+        raise
+    finally:
+        _exit(rc, "vision encoder exiting")

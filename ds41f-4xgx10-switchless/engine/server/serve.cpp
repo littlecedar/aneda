@@ -58,6 +58,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
@@ -73,6 +74,7 @@
 #include <cuda_profiler_api.h>
 
 #include "common/check.h"
+#include "common/log.h"
 #include "model/nvtx.h"
 #include "common/frontend_protocol.h"
 #include "common/keepfile.h"
@@ -256,7 +258,7 @@ class Io {
       if (p.size() < sizeof hi) return false;
       std::memcpy(&hi, p.data(), sizeof hi);
       if (hi.version != fe::kVersion) {
-        std::fprintf(stderr, "serve: front-end speaks version %u, not %u\n", hi.version, fe::kVersion);
+        lg::line(0, lg::kError, "serve.refused", "version=%u want=%u", hi.version, fe::kVersion);
         return false;
       }
     } else if (h.type == fe::kSubmit) {
@@ -320,14 +322,14 @@ class Io {
           if (cur) cur->kill();  // the new front-end replaces the old one
           cur = std::make_shared<Conn>(fd);
           send(cur, hello_);
-          std::printf("serve: front-end connected\n");
+          lg::msg_at(0, lg::kInfo, "serve.connect", "front-end connected");
         }
         continue;
       }
       if (cur && fds[1].revents && !frame(cur)) {
         cur->kill();
         cur.reset();
-        std::printf("serve: front-end disconnected\n");
+        lg::msg_at(0, lg::kInfo, "serve.disconnect", "front-end disconnected");
       }
     }
     if (cur) cur->kill();
@@ -580,10 +582,13 @@ class Server {
     for (const auto& [id, s] : kept) positions += s.hist.size();
     if (!kept.empty()) clock_ = std::max<uint64_t>(clock_, hd.clock);
     sess_.insert(std::make_move_iterator(kept.begin()), std::make_move_iterator(kept.end()));
-    if (!why.empty() || !sess_.empty() || !v.empty())
-      std::printf("serve: kept sessions: %zu back (%zu positions, %.2f GiB on disk), %zu of the store's dropped, in %.1f ms%s%s\n",
-                  sess_.size(), positions, m_.state_disk_bytes() / 1073741824.0, v.size(), 1e3 * (now_s() - t0),
-                  why.empty() ? "" : "; ", why.c_str());
+    if (!why.empty() || !sess_.empty() || !v.empty()) {
+      char q[256];
+      lg::line(m_.rank(), lg::kInfo, "serve.kept",
+               "sessions=%zu positions=%zu disk_gib=%.2f dropped=%zu ms=%.1f%s%s", sess_.size(), positions,
+               m_.state_disk_bytes() / 1073741824.0, v.size(), 1e3 * (now_s() - t0), why.empty() ? "" : " msg=",
+               why.empty() ? "" : lg::quote(q, sizeof q, why.c_str()));
+    }
   }
 
  private:
@@ -673,12 +678,13 @@ class Server {
     std::memcpy(f.data(), &hd, sizeof hd);
     std::string why;
     const bool ok = keepfile::write_atomic(o_.keep_index, f.data(), f.size(), &why);
-    std::printf("serve: kept sessions: %d for the next start (%d on disk before, %d spilled now: %.2f GiB; %d freed past "
-                "%.1f GiB, %d unused for %.0f days), the ranks' files synced and indexed in %.2f s; histories %.1f KiB "
-                "in %.1f ms%s%s\n",
-                ok ? n : 0, before, spilled, bytes / 1073741824.0, freed, o_.keep_bytes / 1073741824.0, old,
-                o_.keep_age_s / 86400, t1 - t0, f.size() / 1024.0, 1e3 * (now_s() - t1), ok ? "" : ": NOT WRITTEN, ",
-                why.c_str());
+    char q[256];
+    lg::line(m_.rank(), ok ? lg::kInfo : lg::kError, "serve.keep",
+             "sessions=%d before=%d spilled=%d spilled_gib=%.2f freed=%d keep_gib=%.1f old=%d age_days=%.0f sync_s=%.2f "
+             "history_kib=%.1f ms=%.1f%s%s",
+             ok ? n : 0, before, spilled, bytes / 1073741824.0, freed, o_.keep_bytes / 1073741824.0, old,
+             o_.keep_age_s / 86400, t1 - t0, f.size() / 1024.0, 1e3 * (now_s() - t1), ok ? "" : " msg=",
+             ok ? "" : lg::quote(q, sizeof q, why.c_str()));
   }
 
   // Operations that move session x's working state (its slot's) into the store: its compressed caches as
@@ -735,7 +741,7 @@ class Server {
     for (const int h : m_.state_evicted())
       for (auto it = sess_.begin(); it != sess_.end(); ++it)
         if (it->second.h == h) {
-          std::printf("serve: session %016llx evicted to make room\n", (unsigned long long)it->first);
+          lg::line(m_.rank(), lg::kInfo, "serve.evict", "session=%016llx", (unsigned long long)it->first);
           if (it->second.slot >= 0) slot_[it->second.slot] = 0;
           sess_.erase(it);
           break;
@@ -757,8 +763,8 @@ class Server {
           victim = it;
       if (victim == sess_.end()) break;
       const size_t b = m_.state_info(victim->second.h).bytes;
-      std::printf("serve: %s session %016llx (%.1f MiB, %zu positions)\n", disk ? "spill" : "evict",
-                  (unsigned long long)victim->first, b / 1048576.0, victim->second.hist.size());
+      lg::line(m_.rank(), lg::kInfo, disk ? "serve.spill" : "serve.evict", "session=%016llx mib=%.1f positions=%zu",
+               (unsigned long long)victim->first, b / 1048576.0, victim->second.hist.size());
       bytes -= std::min(bytes, b);
       if (disk) {
         if (victim->second.slot >= 0) persist_slot(victim->second.slot, true);  // what it holds live goes with it
@@ -785,8 +791,8 @@ class Server {
     const double t0 = now_s();
     state({{kStUnspill, x->h, 0, 0}});
     m_.drain();
-    std::printf("serve: session %016llx back from disk: %.1f MiB, %zu positions, in %.1f ms\n", (unsigned long long)id,
-                si.disk_bytes / 1048576.0, x->hist.size(), 1e3 * (now_s() - t0));
+    lg::line(m_.rank(), lg::kInfo, "serve.unspill", "session=%016llx mib=%.1f positions=%zu ms=%.1f", (unsigned long long)id,
+             si.disk_bytes / 1048576.0, x->hist.size(), 1e3 * (now_s() - t0));
     forget_evicted();
   }
 
@@ -868,7 +874,7 @@ class Server {
     d.decode_us = us(t_end - t_first);
     d.error_len = (uint32_t)err.size();
     io_.send(rq.conn, Frame(fe::kDone).add(&d).add(err.data(), err.size()).take());
-    if (!err.empty()) std::printf("serve: request %llu: %s\n", (unsigned long long)rq.h.req_id, err.c_str());
+    if (!err.empty()) lg::log_msg_at(m_.rank(), lg::kError, "req.error", "request %llu: %s", (unsigned long long)rq.h.req_id, err.c_str());
   }
 
   // A submit: held while its session is in flight (a session's requests run one at a time); waiting while
@@ -922,6 +928,7 @@ class Server {
     }
     f.sp.seed = (h.flags & fe::kFlagSeed) ? h.seed : rng_();
     flying_.insert(h.session_id);
+    stats_gauge(now_s(), +1);
     if (go(f, false)) {  // it decodes in the next run, first
       f.t_paused = now_s();
       rot_.push_front(std::move(f));
@@ -959,9 +966,8 @@ class Server {
     if (!S && h.base_session_id) src = find(h.base_session_id), src_id = h.base_session_id;
     // GLP: a session's KV came from one stream or the other, so the other stream's session is no base
     if (src && src->steer != (h.steer != 0)) {
-      std::printf("serve: req %llu: session %016llx is %s and the request asks for %s: a cold start\n",
-                  (unsigned long long)h.req_id, (unsigned long long)src_id, src->steer ? "steered" : "stock",
-                  h.steer ? "the steered stream" : "the stock one");
+      lg::line(m_.rank(), lg::kInfo, "req.cold", "req=%llu session=%016llx have=%s want=%s", (unsigned long long)h.req_id,
+               (unsigned long long)src_id, src->steer ? "steered" : "stock", h.steer ? "steered" : "stock");
       src = nullptr;
     }
     // the session's own slot. A fork takes its base's when no request of the base is in flight: the base's
@@ -1005,7 +1011,9 @@ class Server {
           else std::snprintf(from + k, sizeof from - k, ", and no restart point up to it is usable");
         }
       }
-      std::printf("serve: req %llu restart: %s; reused %d (%s)\n", (unsigned long long)h.req_id, from, q, kHow[pl.how]);
+      char qf[256];
+      lg::line(m_.rank(), lg::kInfo, "req.restart", "req=%llu reused=%d how=%s msg=%s", (unsigned long long)h.req_id, q,
+               kHow[pl.how], lg::quote(qf, sizeof qf, from));
     }
     std::vector<StateOp> v;
     if (slot_[s] && slot_[s] != h.session_id) {  // the slot's session (a fork's base too) keeps its state in the store
@@ -1192,8 +1200,8 @@ class Server {
     std::vector<uint16_t> rows(rq.img);
     bcast_payload(ring_, rows.data(), rows.size() * 2, 0);
     m_.set_images(c.n, lh.data(), lh.data() + c.n, rows.data());
-    std::printf("serve: req %llu images: %d spans, %zu rows, sent to every rank in %.1f ms\n",
-                (unsigned long long)rq.h.req_id, c.n, rows.size() / fe::kImageDim, 1e3 * (now_s() - t0));
+    lg::line(m_.rank(), lg::kInfo, "req.images", "req=%llu spans=%d rows=%zu ms=%.1f", (unsigned long long)rq.h.req_id, c.n,
+             rows.size() / fe::kImageDim, 1e3 * (now_s() - t0));
   }
 
   bool ended(Flight& f, uint32_t why) {
@@ -1254,7 +1262,17 @@ class Server {
   uint64_t st_reqs_[2] = {0, 0};  // [stock, steered]
   uint64_t st_in_ = 0, st_out_ = 0, st_verified_ = 0, st_accepted_ = 0;
   uint64_t st_reused_ = 0;  // of st_in_: the prompt tokens the sessions' KV already held (Flight::q)
+  double st_busy_ = 0;      // request-seconds in flight over the interval
+  double st_gauge_t_ = 0;   // the last gauge event
+  int st_gauge_ = 0;        // requests in flight now
   engram::StoreStats st_es_;  // the Engram store's counters at the last tick (the line's are per interval)
+  // A request admitted (+1) or finished (-1): the interval's time-weighted mean in flight (stats_tick).
+  void stats_gauge(double t, int delta) {
+    if (!(o_.stats_every > 0)) return;
+    if (st_gauge_t_ > 0) st_busy_ += double(st_gauge_) * (t - st_gauge_t_);
+    st_gauge_t_ = t;
+    st_gauge_ += delta;
+  }
   void stats_note(const Flight& f) {
     if (!(o_.stats_every > 0)) return;
     ++st_reqs_[f.rq.h.steer ? 1 : 0];
@@ -1268,6 +1286,7 @@ class Server {
     const double t = now_s();
     if (st_since_ == 0) {
       st_since_ = t;
+      st_gauge_t_ = t;
       return;
     }
     if (t - st_since_ < o_.stats_every) return;
@@ -1281,16 +1300,32 @@ class Server {
     const engram::StoreStats e = es ? es->stats() : engram::StoreStats{};
     const uint64_t e_lookups = e.lookups - st_es_.lookups, e_hits = e.hits - st_es_.hits;
     st_es_ = e;
-    std::printf("stats: t=%.0f rank=0 tok_out=%llu tok_in=%llu kv_util=%.3f kv_hit=%.3f draft_accept=%.3f "
-                "queue=%zu engram_hit=%.3f engram_used=%.3f reqs_stock=%llu reqs_steered=%llu\n",
-                t - st_since_, (unsigned long long)st_out_, (unsigned long long)st_in_, util,
-                st_in_ ? double(st_reused_) / double(st_in_) : 0.0,
-                st_verified_ ? double(st_accepted_) / double(st_verified_) : 0.0, wait_.size(),
-                e_lookups ? double(e_hits) / double(e_lookups) : 0.0,
-                e.cache_slots ? double(e.cache_used) / double(e.cache_slots) : 0.0,
-                (unsigned long long)st_reqs_[0], (unsigned long long)st_reqs_[1]);
+    const double window = t - st_since_;
+    const double kv_hit = st_in_ ? double(st_reused_) / double(st_in_) : 0.0;
+    const double draft = st_verified_ ? double(st_accepted_) / double(st_verified_) : 0.0;
+    stats_gauge(t, 0);  // close the in-flight integral to now
+    const double inflight = window > 0 ? st_busy_ / window : 0.0;
+    lg::line(m_.rank(), lg::kInfo, "stats",
+             "t=%.0f rank=%d tok_out=%llu tok_in=%llu kv_util=%.3f kv_hit=%.3f draft_accept=%.3f "
+             "queue=%zu engram_hit=%.3f engram_used=%.3f reqs_stock=%llu reqs_steered=%llu inflight=%.2f window_s=%.3f",
+             window, m_.rank(), (unsigned long long)st_out_, (unsigned long long)st_in_, util, kv_hit, draft, wait_.size(),
+             e_lookups ? double(e_hits) / double(e_lookups) : 0.0,
+             e.cache_slots ? double(e.cache_used) / double(e.cache_slots) : 0.0, (unsigned long long)st_reqs_[0],
+             (unsigned long long)st_reqs_[1], inflight, window);
+    // The metrics bridge is a vLLM-shaped aggregate a downstream parser sums across containers, so exactly
+    // one rank may emit it. serve runs on rank 0 today; the guard keeps a future per-rank serve from
+    // multiplying the aggregate. The stats record above stays per rank: it is the native reading.
+    if (m_.rank() == 0) {
+      lg::line(m_.rank(), lg::kInfo, "metrics",
+               "#running-req: %d, #queue-req: %zu, Avg prompt throughput: %.1f tokens/s, Avg generation throughput: %.1f "
+               "tokens/s, GPU KV cache usage: %.1f%%, Prefix cache hit rate: %.1f%%",
+               (int)std::llround(inflight), wait_.size(), window > 0 ? double(st_in_) / window : 0.0,
+               window > 0 ? double(st_out_) / window : 0.0, util * 100.0, kv_hit * 100.0);
+      lg::line(m_.rank(), lg::kInfo, "metrics", "Avg Draft acceptance rate: %.1f%%", draft * 100.0);
+    }
     std::fflush(stdout);
     st_since_ = t;
+    st_busy_ = 0;
     st_reqs_[0] = st_reqs_[1] = st_in_ = st_out_ = st_verified_ = st_accepted_ = st_reused_ = 0;
   }
 
@@ -1534,8 +1569,10 @@ class Server {
           dr += b;
         }
     }
-    std::printf("serve: batch of %d: %zu steps in %.1f ms, %.2f ms a step (median); req, tokens, end: %s%s\n", n,
-                g_t_wait.size(), 1e3 * dt, d.empty() ? 0.0 : d[d.size() / 2], ends.c_str(), dr.c_str());
+    ends += dr;
+    char qe[3072];
+    lg::line(m_.rank(), lg::kDebug, "batch", "n=%d steps=%zu ms=%.1f step_ms=%.2f msg=%s", n, g_t_wait.size(), 1e3 * dt,
+             d.empty() ? 0.0 : d[d.size() / 2], lg::quote(qe, sizeof qe, ends.c_str()));
   }
 
   // Paused requests that their client cancelled, or that the server's stop ends, end now, not at their
@@ -1570,6 +1607,7 @@ class Server {
     Io::forget(f.rq);
     const double t_end = now_s();
     flying_.erase(h.session_id);
+    stats_gauge(now_s(), -1);
     const bool released = later_.erase(h.session_id) > 0;  // the front-end let it go meanwhile
     forget_evicted();
     Session* S = (h.flags & fe::kFlagKeep) && !released ? find(h.session_id) : nullptr;
@@ -1577,37 +1615,41 @@ class Server {
     const model::Model::StateInfo si = S ? m_.state_info(S->h) : model::Model::StateInfo{};
     const DecodeEnd* de = &f.de;
     if (de->vsteps) {
-      std::printf("serve: req %llu drafts: %d verify steps, %.2f drafts verified and %.2f accepted per step, "
-                  "steps verifying 0..5: %d %d %d %d %d %d; gate %.3f (%.3f-%.3f); GPU ms by rows:",
-                  (unsigned long long)h.req_id, de->vsteps, (double)de->verified / de->vsteps,
-                  (double)de->accepted / de->vsteps, de->rows_hist[0], de->rows_hist[1], de->rows_hist[2],
-                  de->rows_hist[3], de->rows_hist[4], de->rows_hist[5], de->gate_sum / std::max(1, de->gate_n),
-                  de->gate_min, de->gate_max);
+      char g[256] = "", qg[300];
+      size_t gl = 0;
       for (int r = 1; r <= model::ops::kDrafts + 1; ++r)
-        if (de->gpu_n[r]) std::printf(" %d: %.2f (%d)", r, de->gpu_ms[r] / de->gpu_n[r], de->gpu_n[r]);
-      std::printf("\n");
+        if (de->gpu_n[r])
+          gl += (size_t)std::snprintf(g + gl, sizeof g - gl, "%s%d: %.2f (%d)", gl ? " " : "", r,
+                                      de->gpu_ms[r] / de->gpu_n[r], de->gpu_n[r]);
+      lg::line(m_.rank(), lg::kInfo, "req.drafts",
+               "req=%llu vsteps=%d verified=%.2f accepted=%.2f rows=%d,%d,%d,%d,%d,%d gate=%.3f gate_min=%.3f "
+               "gate_max=%.3f gpu_ms=%s",
+               (unsigned long long)h.req_id, de->vsteps, (double)de->verified / de->vsteps,
+               (double)de->accepted / de->vsteps, de->rows_hist[0], de->rows_hist[1], de->rows_hist[2], de->rows_hist[3],
+               de->rows_hist[4], de->rows_hist[5], de->gate_sum / std::max(1, de->gate_n), de->gate_min, de->gate_max,
+               lg::quote(qg, sizeof qg, g));
     }
     // the decode's time: from the first token to the end, less the time paused and resuming
     const double t_dec = f.t_first > 0 ? std::max(0.0, t_end - f.t_first - f.paused_s - f.resume_s) : 0;
-    char sl[128] = "";  // (a request waits a moment in the turns between its first token and its decode)
-    if (f.slices > 1 || f.paused_s >= 0.005 || f.batched)
-      std::snprintf(sl, sizeof sl, "; %d slices, paused %.2f s, resumes %.1f ms, %d tokens in batches", f.slices,
-                    f.paused_s, 1e3 * f.resume_s, f.batched);
-    std::printf("serve: req %llu session %016llx: prompt %u, reused %d (%s), prefill %.1f ms (%.0f tok/s), %zu tokens "
-                "in %.1f ms (%.1f tok/s), %s; store %.1f MiB; session %d positions, %.1f MiB, %zu window snapshots%s\n",
-                (unsigned long long)h.req_id, (unsigned long long)h.session_id, h.n_prompt, f.q, kHow[f.pl.how],
-                1e3 * (f.t_first > 0 ? f.t_first - f.t_start : 0.0),
-                (h.n_prompt - f.q) / std::max(1e-9, f.t_first - f.t_start), f.out.size(), 1e3 * t_dec,
-                f.decoded / std::max(1e-9, t_dec),
-                why == fe::kStop ? "stop" : why == fe::kLength ? "length" : why == fe::kCancelled ? "cancelled" : "context",
-                m_.state_bytes() / 1048576.0, S ? (int)S->hist.size() : 0, si.bytes / 1048576.0, si.snaps.size(), sl);
+    const char* served = h.steer && !o_.steer_name.empty() ? o_.steer_name.c_str() : o_.name.c_str();
+    lg::line(m_.rank(), lg::kInfo, "req.done",
+             "req=%llu session=%016llx model=%s prompt=%u reused=%d prefill_ms=%.1f prefill_tps=%.0f gen_tokens=%zu "
+             "gen_ms=%.1f gen_tps=%.1f stop=%s store_mib=%.1f positions=%d snapshots=%zu slices=%d paused_s=%.2f "
+             "resume_ms=%.1f batched=%d how=%s",
+             (unsigned long long)h.req_id, (unsigned long long)h.session_id, served, h.n_prompt, f.q,
+             1e3 * (f.t_first > 0 ? f.t_first - f.t_start : 0.0),
+             (h.n_prompt - f.q) / std::max(1e-9, f.t_first - f.t_start), f.out.size(), 1e3 * t_dec,
+             f.decoded / std::max(1e-9, t_dec),
+             why == fe::kStop ? "stop" : why == fe::kLength ? "length" : why == fe::kCancelled ? "cancelled" : "context",
+             m_.state_bytes() / 1048576.0, S ? (int)S->hist.size() : 0, si.snaps.size(), f.slices, f.paused_s,
+             1e3 * f.resume_s, f.batched, kHow[f.pl.how]);
     stats_note(f);
     const Turn& u = f.tu;
-    std::printf("serve: req %llu turn: state ops %.1f ms (GPU %.1f), %d chunks: layers 0-19 %.1f ms, replay %.1f ms, "
-                "head %.1f ms, draft windows %.1f ms, rows %.1f ms; first token to decode %.1f ms, first decode step "
-                "%.1f ms\n",
-                (unsigned long long)h.req_id, u.ops_ms, u.ops_gpu_ms, u.chunks, u.pf[0], u.pf[1], u.pf[2], u.pf[3],
-                u.rows_ms, u.tail_ms, u.dec1_ms);
+    lg::line(m_.rank(), lg::kDebug, "turn",
+             "req=%llu ops_ms=%.1f ops_gpu_ms=%.1f chunks=%d pf0_ms=%.1f pf1_ms=%.1f pf2_ms=%.1f pf3_ms=%.1f "
+             "rows_ms=%.1f tail_ms=%.1f dec1_ms=%.1f",
+             (unsigned long long)h.req_id, u.ops_ms, u.ops_gpu_ms, u.chunks, u.pf[0], u.pf[1], u.pf[2], u.pf[3], u.rows_ms,
+             u.tail_ms, u.dec1_ms);
     if (!S) release(h.session_id);
     for (auto it = held_.begin(); it != held_.end();)  // the session's held requests go on, in order
       if (it->h.session_id == h.session_id) ready_.push_back(std::move(*it)), it = held_.erase(it);
@@ -1657,15 +1699,14 @@ int serve(model::Model& m, comm::Ring& ring, Watchdog& wd, const ServeOptions& o
   hi.name_len = (uint32_t)o.name.size();
   hi.caps = o.steer_ok ? fe::kCapSteer : 0;  // GLP: the front-end serves the steered name only if this is set
   Io io(o.socket, Frame(fe::kHelloEngine).add(&hi).add(o.name.data(), o.name.size()).take());
-  const std::string gs =
-      o.steer_ok ? ", GLP steering" + (o.steer_name.empty() ? std::string() : ": " + o.steer_name) : std::string();
-  std::printf("serve: listening on %s (context %d, session store %.2f GiB, kept between requests %.2f GiB%s)\n",
-              o.socket.c_str(), o.max_ctx, m.state_capacity() / 1073741824.0, budget / 1073741824.0, gs.c_str());
+  lg::line(m.rank(), lg::kInfo, "serve.listen", "socket=%s context=%d store_gib=%.2f kept_gib=%.2f steer=%d steer_model=%s",
+           o.socket.c_str(), o.max_ctx, m.state_capacity() / 1073741824.0, budget / 1073741824.0, o.steer_ok ? 1 : 0,
+           o.steer_name.empty() ? "-" : o.steer_name.c_str());
   Server s(m, ring, wd, o, io, budget);
   s.load_kept();
   s.loop();
   if (g_prof) CUDA_CHECK(cudaProfilerStop());
-  std::printf("serve: stopped\n");
+  lg::msg_at(m.rank(), lg::kInfo, "serve.stop", "serve stopped");
   return 0;
 }
 

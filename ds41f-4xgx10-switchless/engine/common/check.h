@@ -1,16 +1,18 @@
 // Error checks shared by every part of the engine.
 #pragma once
 #include <cstdarg>
-#include <cstdio>
 #include <cstdlib>
 #include <cuda_runtime.h>
 
+#include "common/log.h"
+
 [[noreturn]] inline void die(const char* fmt, ...) {
+  char text[4000];
   va_list ap;
   va_start(ap, fmt);
-  std::vfprintf(stderr, fmt, ap);
+  std::vsnprintf(text, sizeof text, fmt, ap);
   va_end(ap);
-  std::fputc('\n', stderr);
+  lg::msg_at(lg::rank_ref(), lg::kFatal, "fatal", text);
   std::abort();
 }
 

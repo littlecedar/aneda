@@ -102,8 +102,8 @@ async fn run(inner: Arc<Inner>) {
                 backoff = Duration::from_millis(100);
                 logged_down = false;
                 match connection(&inner, stream).await {
-                    Ok(()) => eprintln!("engine: connection closed"),
-                    Err(e) => eprintln!("engine: connection lost: {e}"),
+                    Ok(()) => crate::log::msg("info", "front.engine", "connection closed"),
+                    Err(e) => crate::log::msg("warn", "front.engine", &format!("connection lost: {e}")),
                 }
                 inner.info.send_replace(None);
                 let pending = {
@@ -127,7 +127,11 @@ async fn run(inner: Arc<Inner>) {
             }
             Err(e) => {
                 if !logged_down {
-                    eprintln!("engine: cannot connect to {}: {e}; retrying", inner.path.display());
+                    crate::log::msg(
+                        "warn",
+                        "front.engine",
+                        &format!("cannot connect to {}: {e}; retrying", inner.path.display()),
+                    );
                     logged_down = true;
                 }
             }
@@ -148,14 +152,24 @@ async fn connection(inner: &Arc<Inner>, stream: UnixStream) -> Result<(), String
     if hello.version != VERSION {
         return Err(format!("engine speaks protocol version {}, we speak {VERSION}", hello.version));
     }
-    eprintln!(
-        "engine: connected to {} ({}; context {}, vocab {}, eos {}, {} sessions)",
-        inner.path.display(),
-        hello.name,
-        hello.max_context,
-        hello.vocab_size,
-        hello.eos_id,
-        hello.max_sessions
+    let (socket, context, vocab, eos, sessions) = (
+        inner.path.display().to_string(),
+        hello.max_context.to_string(),
+        hello.vocab_size.to_string(),
+        hello.eos_id.to_string(),
+        hello.max_sessions.to_string(),
+    );
+    crate::log::line(
+        "info",
+        "front.engine",
+        &[
+            ("socket", socket.as_str()),
+            ("engine", hello.name.as_str()),
+            ("context", context.as_str()),
+            ("vocab", vocab.as_str()),
+            ("eos", eos.as_str()),
+            ("sessions", sessions.as_str()),
+        ],
     );
     let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
     inner.conn.lock().unwrap().tx = Some(tx);

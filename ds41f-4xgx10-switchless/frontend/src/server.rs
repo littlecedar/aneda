@@ -112,7 +112,18 @@ impl Stats {
         }
         let window = self.since.elapsed().as_secs_f64();
         let queue = if self.samples == 0 { 0.0 } else { self.queue as f64 / self.samples as f64 };
-        eprintln!("stats: t={window:.0} front queue={queue:.1} reqs_stock={} reqs_steered={}", self.reqs[0], self.reqs[1]);
+        let (t, q, stock, steered) =
+            (format!("{window:.0}"), format!("{queue:.1}"), self.reqs[0].to_string(), self.reqs[1].to_string());
+        crate::log::line(
+            "info",
+            "stats",
+            &[
+                ("t", t.as_str()),
+                ("queue", q.as_str()),
+                ("reqs_stock", stock.as_str()),
+                ("reqs_steered", steered.as_str()),
+            ],
+        );
         self.since = Instant::now();
         self.reqs = [0, 0];
         self.queue = 0;
@@ -165,6 +176,15 @@ impl App {
         }
     }
 
+    /// The served name a request was submitted under (the name that selects the residual stream).
+    fn served_name(&self, steer: u32) -> String {
+        if steer != 0 {
+            self.cfg.steer_model_name.clone().unwrap_or_else(|| self.cfg.model_name.clone())
+        } else {
+            self.cfg.model_name.clone()
+        }
+    }
+
     fn random_hex(&self, n: usize) -> String {
         // splitmix64 over time and a counter: ids only need to be unique
         let mut x = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as u64
@@ -211,6 +231,9 @@ impl ApiError {
         json!({"error": {"message": self.2, "type": self.1, "param": null, "code": self.0.as_u16()}})
     }
     fn response(&self) -> Response {
+        // 0: refused before the engine assigned a request id (bad body, auth, the gate, a failed submit).
+        let (status, msg) = (self.0.as_u16().to_string(), crate::log::quote(&self.2));
+        crate::log::line("warn", "req.refused", &[("status", status.as_str()), ("req", "0"), ("msg", msg.as_str())]);
         (self.0, [("content-type", "application/json")], self.json().to_string()).into_response()
     }
 }
@@ -254,7 +277,7 @@ pub(crate) fn hold_image_rows(cfg: &ServerConfig, budget: &Arc<crate::vision::Ro
             Ok(())
         }
         Err(in_flight) => {
-            eprintln!("image rows in flight: {in_flight} of {}; a request with {} images and video frames (up to {rows} rows) is answered 429", budget.max(), p.images.len());
+            // the 429 record comes from ApiError::response, with this message
             let msg = format!(
                 "too much image work in flight: the image requests being answered hold {in_flight} of {} image tokens (--max-image-rows-in-flight) and this request's {} images and video frames may take up to {rows}; try again in a few seconds",
                 budget.max(),
@@ -695,6 +718,9 @@ struct Gen {
     _pass: Pass,
     req_id: u64,
     session_id: u64,
+    /// the served name the request was submitted under
+    model: String,
+    stream: bool,
     prompt_text: String,
     prompt_ids: Vec<u32>,
     rx: mpsc::UnboundedReceiver<EngineEvent>,
@@ -757,7 +783,18 @@ impl Gen {
                             let start = if from == 0 { 0 } else { self.gen_ends[from - 1] };
                             let tail = String::from_utf8_lossy(&self.gen_bytes[start..]);
                             if let Some(keep) = g.check(out_ids, &tail) {
-                                eprintln!("req {}: repetition loop after {} tokens; keeping {keep}", self.req_id, out_ids.len());
+                                let (req_s, tokens_s, keep_s) =
+                                    (self.req_id.to_string(), out_ids.len().to_string(), keep.to_string());
+                                crate::log::line(
+                                    "info",
+                                    "req.stop",
+                                    &[
+                                        ("req", req_s.as_str()),
+                                        ("reason", "loop"),
+                                        ("tokens", tokens_s.as_str()),
+                                        ("keep", keep_s.as_str()),
+                                    ],
+                                );
                                 self.stopped = Some(Finish::Stop);
                                 self.app.engine.cancel(self.req_id);
                             }
@@ -802,19 +839,36 @@ impl Gen {
                         let rec = json!({"req_id": self.req_id, "ids": self.ids, "kept": self.kept, "finish": finish.as_str(),
                             "usage": usage.json(), "ttft_s": ttft, "total_s": total});
                         if let Err(e) = std::fs::write(dir.join(format!("{:06}.out.json", self.req_id)), rec.to_string()) {
-                            eprintln!("dump: {e}");
+                            crate::log::msg("warn", "front.dump", &e.to_string());
                         }
                     }
-                    eprintln!(
-                        "req {} session {}: prompt {} (cached {}), completion {}, {}; ttft {:.3} s, {:.1} tok/s",
-                        self.req_id,
-                        self.session_id,
-                        usage.prompt,
-                        usage.cached,
-                        usage.completion,
-                        finish.as_str(),
-                        ttft,
-                        if total > ttft { usage.completion as f64 / (total - ttft) } else { 0.0 }
+                    // a single token's interval can round to zero: 0 rather than a huge rate
+                    let gen_tps = if total - ttft >= 1e-3 { usage.completion as f64 / (total - ttft) } else { 0.0 };
+                    let (req_s, session_s, prompt_s, cached_s, completion_s, ttft_s, tps_s) = (
+                        self.req_id.to_string(),
+                        format!("{:016x}", self.session_id),
+                        usage.prompt.to_string(),
+                        usage.cached.to_string(),
+                        usage.completion.to_string(),
+                        format!("{ttft:.3}"),
+                        format!("{gen_tps:.1}"),
+                    );
+                    crate::log::line(
+                        "info",
+                        "req.done",
+                        &[
+                            ("req", req_s.as_str()),
+                            ("session", session_s.as_str()),
+                            ("model", self.model.as_str()),
+                            ("prompt", prompt_s.as_str()),
+                            ("cached", cached_s.as_str()),
+                            ("completion", completion_s.as_str()),
+                            ("finish", finish.as_str()),
+                            ("ttft_s", ttft_s.as_str()),
+                            ("gen_tps", tps_s.as_str()),
+                            ("status", "200"),
+                            ("stream", if self.stream { "1" } else { "0" }),
+                        ],
                     );
                     return Some(Ok((finish, usage)));
                 }
@@ -916,13 +970,16 @@ async fn start(app: &Arc<App>, p: &Prepared, pass: Pass) -> Result<Gen, ApiError
             return Err(unavailable(e));
         }
     };
-    // where it starts (counts only); rank 0's "serve: req N restart:" line says what the engine found
-    eprintln!("req {req_id} plan: {}", plan.describe(p.prompt.len()));
+    // where it starts (counts only); rank 0's req.restart record says what the engine found
+    let (req_s, plan_s) = (req_id.to_string(), crate::log::quote(&plan.describe(p.prompt.len())));
+    crate::log::line("debug", "req.plan", &[("req", req_s.as_str()), ("msg", plan_s.as_str())]);
     Ok(Gen {
         app: app.clone(),
         _pass: pass,
         req_id,
         session_id: plan.session_id,
+        model: app.served_name(p.steer),
+        stream: p.stream,
         prompt_text: p.prompt.clone(),
         prompt_ids: plan.ids,
         rx,
@@ -994,15 +1051,33 @@ async fn start_images(app: &Arc<App>, p: &Prepared, pass: Pass, info: crate::pro
         images: Some(crate::vision::payload(&starts, enc)), // the encoder's buffer itself, not a copy
     };
     let (req_id, rx) = app.engine.submit(submit).map_err(|e| ApiError(StatusCode::SERVICE_UNAVAILABLE, "server_error".into(), e))?;
-    eprintln!(
-        "req {req_id} images: {n_images} ({n_rows} rows), encoder {encoder_ms:.0} ms; prompt {} ids; session {session_id} (not kept)",
-        ids.len()
+    let (req_s, session_s, images_s, rows_s, encoder_s, prompt_s) = (
+        req_id.to_string(),
+        format!("{session_id:016x}"),
+        n_images.to_string(),
+        n_rows.to_string(),
+        format!("{encoder_ms:.0}"),
+        ids.len().to_string(),
+    );
+    crate::log::line(
+        "info",
+        "req.images",
+        &[
+            ("req", req_s.as_str()),
+            ("session", session_s.as_str()),
+            ("images", images_s.as_str()),
+            ("rows", rows_s.as_str()),
+            ("encoder_ms", encoder_s.as_str()),
+            ("prompt", prompt_s.as_str()),
+        ],
     );
     Ok(Gen {
         app: app.clone(),
         _pass: pass,
         req_id,
         session_id,
+        model: app.served_name(p.steer),
+        stream: p.stream,
         prompt_text: p.prompt.clone(),
         prompt_ids: ids,
         rx,
@@ -1117,7 +1192,7 @@ fn dump(app: &App, req: &Value, p: &Prepared, gen: &Gen) {
     if let Some(dir) = &app.cfg.dump_dir {
         let rec = json!({"request": req, "prompt": p.prompt, "ids": gen.prompt_ids, "session": gen.session_id, "req_id": gen.req_id});
         if let Err(e) = std::fs::write(dir.join(format!("{:06}.json", gen.req_id)), rec.to_string()) {
-            eprintln!("dump: {e}");
+            crate::log::msg("warn", "front.dump", &e.to_string());
         }
     }
 }
