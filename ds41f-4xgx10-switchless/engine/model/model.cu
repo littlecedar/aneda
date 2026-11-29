@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "attn/launch.h"
+#include "common/log.h"
 #include "model/impl.h"
 #include "model/prefill.h"
 #include "model/spec.h"
@@ -233,8 +234,8 @@ Model::Impl::Impl(int r, const Options& op) : rank(r), opt(op) {
     k.carry_sc = dalloc<float>(nunits * KvSrc::kCarryStride);
   }
   if (rank == 0 && nunits != nslots)
-    std::printf("model: %d session slots, %d of %d positions and %d of %d (%d units)\n", nslots, nbig, opt.max_ctx,
-                nslots - nbig, unit_ctx, nunits);
+    lg::line(rank, lg::kInfo, "model.slots", "slots=%d big=%d big_ctx=%d small=%d small_ctx=%d units=%d", nslots, nbig,
+             opt.max_ctx, nslots - nbig, unit_ctx, nunits);
   use_slot(0);
   if (const char* e = getenv("DSGB10_GATE_SEP")) {
     if (std::sscanf(e, "%d,%d,%d", &gate_sep, &gate_sep_lo, &gate_sep_hi) < 1 || gate_sep < 0 || gate_sep > 1)
@@ -530,8 +531,8 @@ void Model::Impl::bind(dsw::WeightFile& wf, comm::Ring& ring) {
   scratch_bytes = 0;
   if (hc_local) CUDA_CHECK(cudaFree(hc_local));
   if (opt.n_layers > opt.first_layer)
-    std::printf("moe: the experts' scale codes, %.1f MiB: %.2f %% of their 32-scale groups coded\n", code_bytes / 1048576.0,
-                100 * code_share / (opt.n_layers - opt.first_layer));
+    lg::line(rank, lg::kInfo, "model.moe", "code_mib=%.1f coded_pct=%.2f", code_bytes / 1048576.0,
+             100 * code_share / (opt.n_layers - opt.first_layer));
   bound = true;
 }
 
@@ -1430,8 +1431,8 @@ void Model::Impl::cert_setup(const uint8_t* head_raw, const uint8_t* q, const ui
   cert.bscale = getenv("DSGB10_CERT_BSCALE") ? (float)atof(getenv("DSGB10_CERT_BSCALE")) : 1.f;
   if (!(cert.bscale >= 1.f)) die("model: DSGB10_CERT_BSCALE below 1");
   cert.on = true;
-  std::fprintf(stderr, "cert: rank %d: certified head on (FP8 coarse read; bound mean %.4f max %.4f; check %d force %d bscale %g)\n",
-               rank, sum / kVocabPart, mx, (int)cert.check, cert.force, cert.bscale);
+  lg::line(rank, lg::kInfo, "model.cert", "bound_mean=%.4f bound_max=%.4f check=%d force=%d bscale=%g", sum / kVocabPart, mx,
+           (int)cert.check, cert.force, cert.bscale);
 }
 
 void Model::Impl::forward_rows(int R, int ctx, uint32_t flags, Sink* sink, int pos0) {
@@ -1535,8 +1536,8 @@ void Model::set_glp(const glp::Glp& g) {
   CUDA_CHECK(cudaMemcpy(d_->glp_dev, all.data(), all.size() * 2, cudaMemcpyHostToDevice));
   int n = 0;
   for (int L = 0; L < kLayers; ++L) n += g.steered(L) ? 1 : 0;
-  if (d_->rank == 0) std::printf("rank 0: glp: %d directions of %d layers, alpha %.3f, %.1f MB\n", n, kLayers, g.alpha,
-                                 all.size() * 2 / 1e6);
+  if (d_->rank == 0)
+    lg::line(0, lg::kInfo, "glp.load", "directions=%d layers=%d alpha=%.3f mb=%.1f", n, kLayers, g.alpha, all.size() * 2 / 1e6);
 }
 bool Model::glp_loaded() const { return d_->glp.any(); }
 uint64_t Model::launch(int R, int pos0, const int32_t* tokens, const Sampling& sp, uint32_t flags, Sink* sink) {

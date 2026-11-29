@@ -16,6 +16,7 @@
 #include <cstring>
 #include <ctime>
 
+#include "common/log.h"
 #include "model/nvtx.h"
 #include "model/prefill.h"
 #include "model/spec_batch.h"
@@ -718,15 +719,16 @@ void Model::Impl::bind_spec(dsw::WeightFile& wf, const dsw::WeightFile* draft) {
       uint8_t* s4 = dalloc<uint8_t>((size_t)dspark::kVocabRank * kDim / 32);
       const long moved = dspark::head_fp4(q, s, q4, s4, st);
       if (rank == 0)
-        std::printf("draft head as MXFP4: %ld of %d groups under a scale above sim_fp4's (its e4m3 rounding)\n",
-                    moved, dspark::kVocabRank * kDim / 32);
+        lg::line(0, lg::kInfo, "spec.head4", "moved=%ld groups=%d msg=\"groups under a scale above sim_fp4's (its e4m3 rounding)\"",
+                 moved, dspark::kVocabRank * kDim / 32);
       dw.head4 = q4, dw.head4_s = s4;
       // stack4: DSGB10_HEAD4_C1=1 keeps the FP8 copy for the batch passes (dspark.cu draft_batch_head): the MXFP4 head
       // then serves one-session drafts only, and steps of several sessions draft as without --draft-head4
       static const bool keep8 = getenv("DSGB10_HEAD4_C1") && atoi(getenv("DSGB10_HEAD4_C1")) != 0;
       if (keep8) {
         sp.whole.push_back(q), sp.whole.push_back(s);
-        if (rank == 0) std::printf("draft head: MXFP4 for one-session drafts, the FP8 copy kept for batch passes\n");
+        if (rank == 0)
+          lg::msg_at(0, lg::kInfo, "spec.head4", "draft head: MXFP4 for one-session drafts, the FP8 copy kept for batch passes");
       } else {
         if (cert.on) die("model: DSGB10_CERT needs the FP8 head copy kept (DSGB10_HEAD4_C1=1 with --draft-head4)");
         dw.head8 = dw.head8_s = nullptr;
@@ -776,7 +778,8 @@ void Model::Impl::bind_spec(dsw::WeightFile& wf, const dsw::WeightFile* draft) {
         dspark::sim_fp4(wp, static_cast<uint8_t*>(ts->data), (int)t->shape[0], (int)t->shape[1], l1, st);
         sync();
         const int ok = check_fp4(before, e4m3_block0(wp, (int)t->shape[1], l1));
-        if (rank == 0 && n == 0) std::printf("DSPARK_SIM: %s block 0: %d of 1024 values MXFP4's\n", nm.c_str(), ok);
+        if (rank == 0 && n == 0)
+          lg::line(0, lg::kInfo, "spec.sim", "tensor=%s block=0 values=%d values_of=1024 fmt=MXFP4", nm.c_str(), ok);
         if (ok < 1024) die("DSPARK_SIM: %s block 0: only %d of 1024 values MXFP4's", nm.c_str(), ok);
         ++n;
       }
@@ -789,7 +792,7 @@ void Model::Impl::bind_spec(dsw::WeightFile& wf, const dsw::WeightFile* draft) {
       dspark::sim_fp4(hp, const_cast<uint8_t*>(dw.head8_s), dspark::kVocabRank, kDim, true, st);
       sync();
       const int ok = check_fp4(before, e4m3_block0(hp, kDim, true));
-      if (rank == 0) std::printf("DSPARK_SIM: the FP8 head copy, block 0: %d of 1024 values MXFP4's\n", ok);
+      if (rank == 0) lg::line(0, lg::kInfo, "spec.sim", "tensor=fp8_head block=0 values=%d values_of=1024 fmt=MXFP4", ok);
       if (ok < 1024) die("DSPARK_SIM: the head copy's block 0: only %d of 1024 values MXFP4's", ok);
       ++n;
     }
@@ -801,11 +804,11 @@ void Model::Impl::bind_spec(dsw::WeightFile& wf, const dsw::WeightFile* draft) {
       dspark::sim_fp8_l2(mp, dspark::kVocabRank, dspark::kMarkov, st);
       sync();
       const int ok = check_fp8(before, bf16_l2_block0(mp, dspark::kMarkov));
-      if (rank == 0) std::printf("DSPARK_SIM: the Markov head, block 0: %d of 1024 values e4m3's\n", ok);
+      if (rank == 0) lg::line(0, lg::kInfo, "spec.sim", "tensor=markov_head block=0 values=%d values_of=1024 fmt=e4m3", ok);
       if (ok < 1024) die("DSPARK_SIM: the Markov head's block 0: only %d of 1024 values e4m3's", ok);
       ++n;
     }
-    if (rank == 0) std::printf("DSPARK_SIM=%s: %d tensors rounded in place\n", sim, n);
+    if (rank == 0) lg::line(0, lg::kInfo, "spec.sim", "sim=%s tensors=%d", sim, n);
   }
   sync();
   cudaFree(hc_tmp);
@@ -826,7 +829,7 @@ void Model::Impl::bind_spec(dsw::WeightFile& wf, const dsw::WeightFile* draft) {
     for (size_t i = 0; i < n * 4; ++i) h = (h ^ reinterpret_cast<const uint8_t*>(w.data())[i]) * 16777619u;
     const int dbg = getenv("DSGB10_CF_DBG") ? atoi(getenv("DSGB10_CF_DBG")) : 0;
     sp.draft->enable_cf(w.data(), dbg);
-    std::fprintf(stderr, "spec: rank %d: confidence MLP %s (hash %08x, dbg %d) for one-session drafts\n", rank, path.c_str(), h, dbg);
+    lg::line(rank, lg::kInfo, "spec.cfmlp", "path=%s hash=%08x dbg=%d", path.c_str(), h, dbg);
   }
   // couple: DSGB10_GCOUPLE=Td[,Td2,..] (the drafter temperature factor per depth, the last one repeats; unset or 0: off):
   // sessions on the Gumbel path (DSGB10_GSAMPLE; ops::kSampGumbel) get Gumbel-coupled drafts (dspark.h)
@@ -1059,8 +1062,8 @@ cudaGraphExec_t Model::Impl::spec_graph(int ctx) {
   sp.graphs.emplace(ctx, e);
   CUDA_CHECK(cudaMemGetInfo(&free1, &total));
   if (rank == 0 && !sp.quiet)
-    std::printf("spec: the step graph of context %d (%zu nodes in its bodies) in %.2f s (CPU), %.1f MiB of device "
-                "memory\n", ctx, nodes, (double)(clock() - t0) / CLOCKS_PER_SEC, ((double)free0 - (double)free1) / 1048576.0);
+    lg::line(0, lg::kInfo, "spec.graph", "context=%d nodes=%zu cpu_s=%.2f mib=%.1f", ctx, nodes,
+             (double)(clock() - t0) / CLOCKS_PER_SEC, ((double)free0 - (double)free1) / 1048576.0);
   return e;
 }
 
@@ -1310,8 +1313,8 @@ cudaGraphExec_t Model::Impl::spec_batch_graph(int ctx, bool cg) {
   if (ie != cudaSuccess) {  // DIAGNOSTICS: what the graph holds, then the error
     size_t ng = 0;
     cudaGraphGetNodes(g, nullptr, &ng);
-    std::fprintf(stderr, "spec batch graph: instantiate failed (%s): %zu top nodes, %d switch bodies, %d if bodies\n",
-                 cudaGetErrorString(ie), ng, bodies, (int)ifbody.size());
+    lg::line(rank, lg::kError, "spec.graph", "failed=%s top_nodes=%zu switch_bodies=%d if_bodies=%d", cudaGetErrorString(ie), ng,
+             bodies, (int)ifbody.size());
     for (size_t b = 0; b < ifbody.size() && b < 1; ++b) {
       size_t kn = 0;
       cudaGraphGetNodes(ifbody[b], nullptr, &kn);
@@ -1322,10 +1325,11 @@ cudaGraphExec_t Model::Impl::spec_batch_graph(int ctx, bool cg) {
         cudaGraphNodeType t;
         if (cudaGraphNodeGetType(nodes_[i], &t) == cudaSuccess && (int)t < 16) ++types[(int)t];
       }
-      std::fprintf(stderr, "spec batch graph: if body %zu: %zu nodes; by type:", b, kn);
+      char ts[256] = "";
+      size_t tl = 0;
       for (int t = 0; t < 16; ++t)
-        if (types[t]) std::fprintf(stderr, " %d:%d", t, types[t]);
-      std::fprintf(stderr, "\n");
+        if (types[t]) tl += (size_t)std::snprintf(ts + tl, sizeof ts - tl, "%s%d:%d", tl ? " " : "", t, types[t]);
+      lg::line(rank, lg::kError, "spec.graph", "if_body=%zu nodes=%zu types=%s", b, kn, ts);
     }
     cudaGetLastError();
     CUDA_CHECK(ie);
@@ -1335,9 +1339,8 @@ cudaGraphExec_t Model::Impl::spec_batch_graph(int ctx, bool cg) {
   if (cg) sp.cnodes = nodes;
   CUDA_CHECK(cudaMemGetInfo(&free1, &total));
   if (rank == 0 && !sp.quiet)
-    std::printf("spec: the batch step graph of context %d (%d entries, %zu nodes in its bodies) in %.2f s (CPU), %.1f "
-                "MiB of device memory\n", ctx, sp.bents, nodes, (double)(clock() - t0) / CLOCKS_PER_SEC,
-                ((double)free0 - (double)free1) / 1048576.0);
+    lg::line(0, lg::kInfo, "spec.graph", "context=%d entries=%d nodes=%zu cpu_s=%.2f mib=%.1f", ctx, sp.bents, nodes,
+             (double)(clock() - t0) / CLOCKS_PER_SEC, ((double)free0 - (double)free1) / 1048576.0);
   return e;
 }
 
@@ -1355,9 +1358,8 @@ void Model::Impl::spec_graphs() {
   spec->quiet = false;
   CUDA_CHECK(cudaMemGetInfo(&free1, &total));
   if (rank == 0)
-    std::printf("spec: %zu step graph%s for contexts up to %d (%zu nodes in its bodies) in %.1f s (CPU), %.2f GiB of "
-                "device memory\n", spec->graphs.size(), spec->graphs.size() == 1 ? "" : "s", opt.max_ctx, spec->nodes,
-                (double)(clock() - t0) / CLOCKS_PER_SEC, ((double)free0 - (double)free1) / 1073741824.0);
+    lg::line(0, lg::kInfo, "spec.graph", "graphs=%zu contexts=%d nodes=%zu cpu_s=%.1f gib=%.2f", spec->graphs.size(),
+             opt.max_ctx, spec->nodes, (double)(clock() - t0) / CLOCKS_PER_SEC, ((double)free0 - (double)free1) / 1073741824.0);
   if (spec->bents < 2) return;
   const clock_t t1 = clock();
   size_t free2 = 0;
@@ -1378,9 +1380,8 @@ void Model::Impl::spec_graphs() {
   }
   spec->quiet = false;
   if (rank == 0)
-    std::printf("spec: %zu batch step graph%s of up to %d entries (%zu nodes in its bodies) in %.1f s (CPU), %.2f GiB "
-                "of device memory\n", spec->bgraphs.size(), spec->bgraphs.size() == 1 ? "" : "s", spec->bents,
-                spec->bnodes, (double)(clock() - t1) / CLOCKS_PER_SEC, ((double)free1 - (double)free2) / 1073741824.0);
+    lg::line(0, lg::kInfo, "spec.graph", "batch_graphs=%zu entries=%d nodes=%zu cpu_s=%.1f gib=%.2f", spec->bgraphs.size(),
+             spec->bents, spec->bnodes, (double)(clock() - t1) / CLOCKS_PER_SEC, ((double)free1 - (double)free2) / 1073741824.0);
 }
 
 void Model::Impl::spec_use_slot(int s) {

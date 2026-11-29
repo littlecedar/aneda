@@ -17,6 +17,7 @@
 #include <set>
 
 #include "common/keepfile.h"
+#include "common/log.h"
 #include "model/spec.h"
 #include "model/spill.h"
 
@@ -282,8 +283,8 @@ void Model::Impl::state_disk(const std::string& base, size_t bytes, size_t stagi
     }
     s.loaded_gen = s.kept_gen;
     if (rank == 0)
-      std::printf("state: %zu kept sessions in %s (%.2f of %.2f GiB), in the store in %.1f ms\n", s.kept.size(),
-                  s.disk->path().c_str(), s.dbytes / 1073741824.0, s.dpool.size / 1073741824.0, 1e3 * (wall_s() - t0));
+      lg::line(0, lg::kInfo, "state.kept", "sessions=%zu path=%s gib=%.2f pool_gib=%.2f ms=%.1f", s.kept.size(),
+               s.disk->path().c_str(), s.dbytes / 1073741824.0, s.dpool.size / 1073741824.0, 1e3 * (wall_s() - t0));
   }
   s.kept.clear();
   s.kept.shrink_to_fit();
@@ -324,13 +325,13 @@ void Model::Impl::state_keep(uint64_t gen) {
   std::memcpy(f.data(), &hd, sizeof hd);
   std::string why;
   if (!keepfile::write_atomic(s.base + ".index", f.data(), f.size(), &why)) {
-    std::printf("state: rank %d keeps nothing: %s\n", rank, why.c_str());
+    lg::msg_at(rank, lg::kWarn, "state.keep", ("keeps nothing: " + why).c_str());
     return;
   }
   s.disk->keep();
   if (rank == 0)
-    std::printf("state: %d sessions kept for the next start (%.2f GiB of the file): synced in %.1f ms, index of %.1f KiB "
-                "in %.1f ms\n", n, s.dbytes / 1073741824.0, 1e3 * (t1 - t0), f.size() / 1024.0, 1e3 * (wall_s() - t1));
+    lg::line(0, lg::kInfo, "state.keep", "sessions=%d gib=%.2f sync_ms=%.1f index_kib=%.1f index_ms=%.1f", n,
+             s.dbytes / 1073741824.0, 1e3 * (t1 - t0), f.size() / 1024.0, 1e3 * (wall_s() - t1));
 }
 
 void Model::Impl::state_reserve(size_t bytes) {
@@ -362,8 +363,8 @@ uint8_t* Model::Impl::store_alloc(int h, size_t bytes) {
         victim = k, oldest = ss.used;
     if (victim < 0) {
       if (rank == 0)
-        std::printf("state: no room for %.1f MiB of session %d's state (%.2f of %.2f GiB in use)\n",
-                    bytes / 1048576.0, h, s.bytes / 1073741824.0, s.pool.size / 1073741824.0);
+        lg::line(0, lg::kWarn, "state.room", "mib=%.1f session=%d used_gib=%.2f pool_gib=%.2f", bytes / 1048576.0, h,
+                 s.bytes / 1073741824.0, s.pool.size / 1073741824.0);
       return nullptr;
     }
     state_spill(victim);
@@ -402,7 +403,7 @@ size_t Model::Impl::disk_take(int h, size_t bytes) {
       if (k != h && ss.disk && ss.used < oldest && std::find(s.pinned.begin(), s.pinned.end(), k) == s.pinned.end())
         victim = k, oldest = ss.used;
     if (victim < 0) return Pool::kNone;
-    if (rank == 0) std::printf("state: session %d dropped from the disk tier to make room\n", victim);
+    if (rank == 0) lg::line(0, lg::kInfo, "state.evict", "session=%d", victim);
     state_free(victim);
     s.evicted.push_back(victim);
   }
@@ -466,9 +467,8 @@ void Model::Impl::state_spill(int h) {
   ss.dsnaps = std::move(ds);
   ss.dend = de;
   if (rank == 0)
-    std::printf("state: session %d spilled to disk (%.1f MiB; %.2f of %.2f GiB of the file in use; host %.2f ms)\n", h,
-                (b0 - s.bytes) / 1048576.0, s.dbytes / 1073741824.0, s.dpool.size / 1073741824.0,
-                1e3 * (wall_s() - t0));
+    lg::line(0, lg::kInfo, "state.spill", "session=%d mib=%.1f used_gib=%.2f pool_gib=%.2f host_ms=%.2f", h,
+             (b0 - s.bytes) / 1048576.0, s.dbytes / 1073741824.0, s.dpool.size / 1073741824.0, 1e3 * (wall_s() - t0));
 }
 
 // Session h back from the disk tier (after its writes), as far as the store has room: pages in order
@@ -517,17 +517,17 @@ void Model::Impl::state_unspill(int h) {
   uint64_t fp = 0;  // the checksums' xor, logged: a check that compared nothing would show as 0
   for (const size_t o : back) bad += *s.disk->sum(o, false) != *s.disk->sum(o, true), fp ^= *s.disk->sum(o, true);
   if (bad)
-    std::printf("state: session %d: ERROR: %zu of %zu blocks read back from the disk differ from what was spilled "
-                "(rank %d)\n", h, bad, back.size(), rank);
+    lg::line(rank, lg::kError, "state.unspill", "session=%d bad=%zu blocks=%zu msg=\"read back from the disk differs from what was spilled\"",
+             h, bad, back.size());
   // a kept session is not continued from a state that is not the one it left: the next start is clean
   if (bad && ss.kept) die("state: session %d, kept by an earlier run, came back different from the disk (rank %d)", h, rank);
   ss.kept = false;
   disk_release(s, ss, sp);
   ss.disk = false;
   if (rank == 0)
-    std::printf("state: session %d back from disk: %.1f MiB in %.1f ms (%.2f GB/s; %.1f ms waiting for its writes; "
-                "%zu blocks checked, %016llx)\n", h, got / 1048576.0, 1e3 * (t2 - t0), got / std::max(1e-9, t2 - t1) / 1e9,
-                1e3 * (t1 - t0), back.size(), (unsigned long long)fp);
+    lg::line(0, lg::kInfo, "state.unspill", "session=%d mib=%.1f ms=%.1f gbps=%.2f wait_ms=%.1f blocks=%zu fp=%016llx", h,
+             got / 1048576.0, 1e3 * (t2 - t0), got / std::max(1e-9, t2 - t1) / 1e9, 1e3 * (t1 - t0), back.size(),
+             (unsigned long long)fp);
 }
 
 namespace {

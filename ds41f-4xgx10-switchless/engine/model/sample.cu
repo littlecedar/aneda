@@ -458,7 +458,9 @@ void sample(const comm::DevChannel& ch, const float* logits, int vocab0, const S
     const char* e = getenv("DSGB10_RELAX");
     float v = e ? (float)atof(e) : 0.f;
     if (!(v > 0.f) && lpmin > -INFINITY) v = INFINITY;
-    if (v > 0.f) fprintf(stderr, "sample: DSGB10_RELAX=%g DSGB10_RELAX_P lp>=%g: greedy one-session drafts accepted near the max (lossy)\n", v, lpmin);
+    if (v > 0.f)
+      lg::line(lg::rank_ref(), lg::kWarn, "sample.relax", "relax=%g lp_min=%g msg=\"greedy one-session drafts accepted near the max (lossy)\"", v,
+               lpmin);
     return v;
   }();
   if (kBytes<kMaxRows> > ch.cap) die("sample: %u bytes exceed the channel's %u", kBytes<kMaxRows>, ch.cap);

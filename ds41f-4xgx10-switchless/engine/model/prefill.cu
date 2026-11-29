@@ -24,6 +24,7 @@
 // compressor for its rows (the decoder's global KV and index keys, the exact path's), and keeps its
 // last 128 positions' layer-20 input (ced_keep). The chunk that samples then replays layers 20-39 over
 // [P - 128, P) as a chunk of 128 rows whose window starts at P - 128 (ced_replay), and the head reads it.
+#include "common/log.h"
 #include "model/prefill.h"
 
 #include <algorithm>
@@ -182,8 +183,8 @@ void Model::Impl::prefill_alloc(comm::Ring* ring) {
   sync();
   CUDA_CHECK(cudaFree(tmp));
   CUDA_CHECK(cudaMemGetInfo(&free1, &total));
-  std::printf("rank %d: prefill buffers and gathered weights for %d-row chunks: %.2f GiB (%.2f GiB free)\n", rank,
-              M, (double)(free0 - free1) / 1073741824.0, free1 / 1073741824.0);
+  lg::line(rank, lg::kInfo, "prefill.buffers", "rows=%d gib=%.2f free_gib=%.2f", M, (double)(free0 - free1) / 1073741824.0,
+           free1 / 1073741824.0);
 }
 
 #ifdef DSGB10_NVTX

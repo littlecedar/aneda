@@ -72,7 +72,7 @@ fn parse_opt<T: std::str::FromStr>(args: &[String], name: &str, default: T) -> T
     match opt(args, name) {
         None => default,
         Some(v) => v.parse().unwrap_or_else(|_| {
-            eprintln!("bad value for {name}: {v}");
+            dsfront::log::msg("fatal", "front.config", &format!("bad value for {name}: {v}"));
             std::process::exit(2)
         }),
     }
@@ -81,7 +81,7 @@ fn parse_opt<T: std::str::FromStr>(args: &[String], name: &str, default: T) -> T
 fn encoding_opt(args: &[String]) -> dsfront::encoding::Encoding {
     opt(args, "--encoding").map_or(Default::default(), |v| {
         dsfront::encoding::Encoding::parse(&v).unwrap_or_else(|e| {
-            eprintln!("{e}");
+            dsfront::log::msg("fatal", "front.config", &e.to_string());
             std::process::exit(2)
         })
     })
@@ -97,7 +97,7 @@ fn serve(args: &[String]) {
         .iter()
         .map(|v| {
             v.parse().unwrap_or_else(|_| {
-                eprintln!("bad value for --listen: {v}");
+                dsfront::log::msg("fatal", "front.config", &format!("bad value for --listen: {v}"));
                 std::process::exit(2)
             })
         })
@@ -107,24 +107,28 @@ fn serve(args: &[String]) {
     }
     for a in &listen {
         if unspecified(a.ip()) {
-            eprintln!("refusing to listen on {a}: bind to loopback or specific addresses");
+            dsfront::log::msg(
+                "fatal",
+                "front.listen",
+                &format!("refusing to listen on {a}: bind to loopback or specific addresses"),
+            );
             std::process::exit(2);
         }
     }
     let api_key = opt(args, "--api-key-file").map(|p| {
         let k = std::fs::read_to_string(&p).unwrap_or_else(|e| {
-            eprintln!("{p}: {e}");
+            dsfront::log::msg("fatal", "front.config", &format!("{p}: {e}"));
             std::process::exit(1)
         });
         let k = k.trim().to_string();
         if k.is_empty() {
-            eprintln!("{p} is empty");
+            dsfront::log::msg("fatal", "front.config", &format!("{p} is empty"));
             std::process::exit(1);
         }
         k
     });
     if api_key.is_none() {
-        eprintln!("warning: no --api-key-file, requests are not authenticated");
+        dsfront::log::msg("warn", "front.start", "no --api-key-file, requests are not authenticated");
     }
     let cfg = ServerConfig {
         model_name: opt(args, "--model-name").unwrap_or_else(|| "deepseek-v4.1-flash-uncensored".into()),
@@ -167,14 +171,14 @@ fn serve(args: &[String]) {
         // without this an idle front-end writes no line at all.
         tokio::spawn(dsfront::server::stats_clock(app.clone()));
         if let Some(t) = &table {
-            eprintln!("{}", app.load_sessions(t, table_age_s));
+            dsfront::log::msg("info", "front.sessions", &app.load_sessions(t, table_age_s));
         }
         let saver = app.clone();
         if let Some(path) = admin {
             let (gate, engine) = (app.gate.clone(), app.engine.clone());
             tokio::spawn(async move {
                 if let Err(e) = dsfront::gate::admin(gate, engine, path.clone().into()).await {
-                    eprintln!("admin socket {path}: {e}");
+                    dsfront::log::msg("fatal", "front.admin", &format!("admin socket {path}: {e}"));
                     std::process::exit(1);
                 }
             });
@@ -183,7 +187,7 @@ fn serve(args: &[String]) {
         let mut listeners = Vec::new();
         for a in &listen {
             listeners.push(tokio::net::TcpListener::bind(a).await.unwrap_or_else(|e| {
-                eprintln!("cannot listen on {a}: {e}");
+                dsfront::log::msg("fatal", "front.listen", &format!("cannot listen on {a}: {e}"));
                 std::process::exit(1)
             }));
         }
@@ -195,14 +199,15 @@ fn serve(args: &[String]) {
                 _ = tokio::signal::ctrl_c() => {}
                 _ = term.recv() => {}
             }
-            eprintln!("shutting down");
+            dsfront::log::msg("info", "front.stop", "shutting down");
             gate.close(); // requests waiting at the gate are answered now, not at the hold limit
             let _ = stop_tx.send(true);
         });
         let routes = router(app);
         let mut servers = tokio::task::JoinSet::new();
         for (a, l) in listen.iter().zip(listeners) {
-            eprintln!("serving on http://{a}/v1");
+            let listen = format!("http://{a}/v1");
+            dsfront::log::line("info", "front.listen", &[("listen", listen.as_str())]);
             let mut stop = stop_rx.clone();
             let shutdown = async move {
                 let _ = stop.wait_for(|s| *s).await;
@@ -213,7 +218,7 @@ fn serve(args: &[String]) {
             r.expect("server task").expect("server");
         }
         if let Some(t) = &table {
-            eprintln!("{}", saver.save_sessions(t, table_age_s));
+            dsfront::log::msg("info", "front.sessions", &saver.save_sessions(t, table_age_s));
         }
     });
 }
@@ -245,7 +250,7 @@ fn admin(args: &[String]) {
         usage();
     }
     let fail = |e: std::io::Error| -> ! {
-        eprintln!("{sock}: {e}");
+        dsfront::log::msg("fatal", "front.admin", &format!("{sock}: {e}"));
         std::process::exit(2)
     };
     let mut s = std::os::unix::net::UnixStream::connect(&sock).unwrap_or_else(|e| fail(e));
@@ -254,7 +259,7 @@ fn admin(args: &[String]) {
     let mut reply = String::new();
     s.read_to_string(&mut reply).unwrap_or_else(|e| fail(e));
     if reply.trim().is_empty() {
-        eprintln!("{sock}: no answer");
+        dsfront::log::msg("fatal", "front.admin", &format!("{sock}: no answer"));
         std::process::exit(2);
     }
     print!("{reply}");
@@ -295,7 +300,7 @@ fn max_body_bytes(args: &[String]) -> usize {
     let default_mb = dsfront::server::DEFAULT_MAX_BODY_BYTES >> 20;
     let mb = parse_opt(args, "--max-body-mb", default_mb);
     if !(1..=4096).contains(&mb) {
-        eprintln!("bad value for --max-body-mb: {mb} (1 to 4096)");
+        dsfront::log::msg("fatal", "front.config", &format!("bad value for --max-body-mb: {mb} (1 to 4096)"));
         std::process::exit(2);
     }
     mb << 20
@@ -306,7 +311,11 @@ fn max_image_rows(args: &[String]) -> usize {
     use dsfront::vision::{DEFAULT_MAX_IMAGE_ROWS, MAX_TOTAL_IMAGE_ROWS};
     let n = parse_opt(args, "--max-image-rows", DEFAULT_MAX_IMAGE_ROWS);
     if !(1..=MAX_TOTAL_IMAGE_ROWS).contains(&n) {
-        eprintln!("bad value for --max-image-rows: {n} (1 to {MAX_TOTAL_IMAGE_ROWS})");
+        dsfront::log::msg(
+            "fatal",
+            "front.config",
+            &format!("bad value for --max-image-rows: {n} (1 to {MAX_TOTAL_IMAGE_ROWS})"),
+        );
         std::process::exit(2);
     }
     n
@@ -317,7 +326,11 @@ fn max_image_rows_in_flight(args: &[String]) -> usize {
     let one = max_image_rows(args);
     let n = parse_opt(args, "--max-image-rows-in-flight", dsfront::vision::DEFAULT_MAX_IMAGE_ROWS_IN_FLIGHT.max(one));
     if n < one {
-        eprintln!("bad value for --max-image-rows-in-flight: {n} (not below --max-image-rows, {one})");
+        dsfront::log::msg(
+            "fatal",
+            "front.config",
+            &format!("bad value for --max-image-rows-in-flight: {n} (not below --max-image-rows, {one})"),
+        );
         std::process::exit(2);
     }
     n
@@ -349,10 +362,11 @@ fn load_tokenizer(args: &[String]) -> Tokenizer {
     let path = opt(args, "--tokenizer").unwrap_or_else(|| DEFAULT_TOKENIZER.to_string());
     let t0 = Instant::now();
     let tok = Tokenizer::from_file(&path).unwrap_or_else(|e| {
-        eprintln!("{e}");
+        dsfront::log::msg("fatal", "front.start", &e.to_string());
         std::process::exit(1)
     });
-    eprintln!("tokenizer loaded in {:.0} ms", t0.elapsed().as_secs_f64() * 1e3);
+    let tokenizer_ms = format!("{:.0}", t0.elapsed().as_secs_f64() * 1e3);
+    dsfront::log::line("info", "front.start", &[("tokenizer_ms", tokenizer_ms.as_str())]);
     tok
 }
 

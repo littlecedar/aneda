@@ -1984,7 +1984,7 @@ void moe_routed(const uint8_t* xq, const uint8_t* xs, int M, const float* logits
       int k0 = 0, kp = 0, mr = 0;
       if (sscanf(e, "%d,%d,%d", &k0, &kp, &mr) == 3 && k0 >= 1 && k0 < kTopK && kp >= kTopK && kp <= 16 && mr >= 2) {
         v[0] = k0, v[1] = kp, v[2] = mr;
-        fprintf(stderr, "moe: DSGB10_OEA re-routing on: keep top %d, prefer the batch's core among top %d, from %d rows\n", k0, kp, mr);
+        lg::line(lg::rank_ref(), lg::kInfo, "moe.oea", "keep_top=%d prefer_top=%d min_rows=%d", k0, kp, mr);
       } else {
         die("DSGB10_OEA=%s: K0,KP,MINROWS with 1 <= K0 < 6, 6 <= KP <= 16, MINROWS >= 2", e);
       }

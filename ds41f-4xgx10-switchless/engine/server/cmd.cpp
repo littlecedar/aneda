@@ -63,8 +63,9 @@ Watchdog::Watchdog(int timeout_s, comm::Ring& ring) {
       std::this_thread::sleep_for(std::chrono::milliseconds(500));
       const double t = started;
       if (t > 0 && now_s() - t > timeout_s) {
-        std::fprintf(stderr, "watchdog: step running for %d s, aborting\n%s\n", timeout_s, ring.describe().c_str());
-        std::fflush(stderr);
+        char q[1024];
+        lg::line(lg::rank_ref(), lg::kFatal, "watchdog.abort", "timeout_s=%d msg=%s", timeout_s,
+                 lg::quote(q, sizeof q, ring.describe().c_str()));
         _exit(3);
       }
     }
