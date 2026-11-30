@@ -61,7 +61,7 @@ These are the rules the fork is maintained by, not slogans. They decide what shi
 | Fabric | switched 200 GbE RoCE v2, one hop to every peer | contract |
 | Context ceiling | 1,048,576 tokens served; a prompt at the full window is refused, because template tokens and the reply share it | contract |
 | Slots | 16: four hold 1M, twelve hold 128K, smallest-fit admission | contract |
-| Reply ceiling | 32,768 `max_tokens` by default | contract |
+| Reply ceiling | 32,768 `max_tokens`, both the default and the hard cap; a larger request is clamped, never refused. This is dsfront's own default, passed by the launcher and not overridden by the recipe (`ANEDA_MAX_TOKENS` raises it) | dsfront `--max-tokens` |
 | Endpoint | `POST /v1/chat/completions` and `/v1/models` on port 8000; keyless by default, `ANEDA_AUTH=1` enables a generated key and dsfront's `--api-key-file` | contract |
 | Served names | `deepseek-ai/DeepSeek-V4.1-Flash-1017` (stock, listed first) and `deepseek-ai/DeepSeek-V4.1-Flash-1017-Weightless` (steered) | contract |
 | Image | `ghcr.io/littlecedar/aneda@sha256:a22c0b4d8a769415acbc380050f3e6427deb60a46403661541f84c2e8c941f5e` | pinned 2026-11-29 |
