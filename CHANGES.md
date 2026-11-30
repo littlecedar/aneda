@@ -14,6 +14,13 @@ The tree directory `ds41f-4xgx10-switchless/` is now `aneda/`: the fork's own na
 was upstream's and described its original direct-attach four-node ring, not this switched fabric.
 Nothing moved inside the tree; installed binary and target names are unchanged.
 
+This rename is a permanent divergence from upstream (`littlecedar/pico-dgx-ds4`), whose tree still calls the
+directory `ds41f-4xgx10-switchless/`. Every merge from upstream re-adds that path. Fixup after a merge:
+
+    git mv ds41f-4xgx10-switchless aneda
+
+then confirm the build still finds `aneda/engine` and `aneda/frontend`.
+
 ---
 
 # v2 (2026-11-19)
