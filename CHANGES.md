@@ -1,10 +1,18 @@
 # Changes in pico-dgx-ds4
 
 Fork of blaesus/dsgx10 by Andy Shu (MIT). Changes by Patrick Moorhead.
-Base: upstream `a92b8f4` (master, 2026-10-18). All changes are in `ds41f-4xgx10-switchless/`.
+Base: upstream `a92b8f4` (master, 2026-10-18). All changes are in `aneda/`.
 
 This file is organised as versions. **v2** (2026-11-19) is this release; **v1** is everything that was public before
 it and follows below unchanged, change by change.
+
+---
+
+# Rename (2026-11-30)
+
+The tree directory `ds41f-4xgx10-switchless/` is now `aneda/`: the fork's own name, where the old one
+was upstream's and described its original direct-attach four-node ring, not this switched fabric.
+Nothing moved inside the tree; installed binary and target names are unchanged.
 
 ---
 
@@ -102,7 +110,7 @@ Engine variables new in v2 (`--setenv NAME=VALUE`; every one defaults to v1's be
 | `DSGB10_COPY=1`, `DSGB10_COPY_ROWS=64`, `DSGB10_COPY_ENTER=32`, `DSGB10_COPY_SHARED=0`, `DSGB10_COPY_SW=1`, `DSGB10_COPY_DELTA=1`, `DSGB10_COPY_LOG=1` | copy drafts: a reply that repeats its prompt or the client's prediction is verified up to 64 rows a step, in steps that hold one request | identical |
 | `DSGB10_EXACT_SOLO=136`, `DSGB10_NORM_EXACT=1`, `DSGB10_WIDE_EXACT=95`, `DSGB10_WIDE_EXACT_MT=2` | the copy steps' own graph with exact 32- and 64-row bodies (row-group kernels with the decode kernels' arithmetic); every other step runs the bodies of before | identical |
 
-Every copy-drafts variable, its default and the design: [docs/copy.md](ds41f-4xgx10-switchless/docs/copy.md). The
+Every copy-drafts variable, its default and the design: [docs/copy.md](aneda/docs/copy.md). The
 full served argument line is in the README's "run it" block.
 
 ## v2.3 Behaviour changes (read before upgrading)
@@ -228,14 +236,14 @@ experiment; the code stays in tree, off by default, and is not used.
 
 Method check (sparkDash 1.8.8 at 754f40a, upstream's own sdrun.mjs harness): upstream's README 95 / 151 vs our 80 / 140
 was the method (one easier prompt, 256 tokens), not the engine: the exact build scores 101 / 166 on sparkDash. Full
-sweep and profile: [docs/c1fast.md](ds41f-4xgx10-switchless/docs/c1fast.md).
+sweep and profile: [docs/c1fast.md](aneda/docs/c1fast.md).
 
 
 ## stack4: three small single-user levers (2026-11-10)
 
 All three act on one-session steps only; batch (multi-user) steps run as before. Proof per lever: paired runs on the same 320
 held-out prompts (same texts), GPU ms per step by rows, and the 54-prompt identity set on a test port. Design and proofs:
-[docs/stack4.md](ds41f-4xgx10-switchless/docs/stack4.md).
+[docs/stack4.md](aneda/docs/stack4.md).
 
 | # | Change | Files | Default | Same output | Before -> after |
 |---|---|---|---|---|---|
@@ -270,7 +278,7 @@ as plain text; image parts are unchanged; error texts no longer quote the token.
 ## stack5: sync without relays; coded weights and a 4-bit drafter body measured, not built (2026-11-11)
 
 Three levers got a decisive measurement before any engine work; one shipped. Design, proofs and the two negative results:
-[docs/stack5.md](ds41f-4xgx10-switchless/docs/stack5.md).
+[docs/stack5.md](aneda/docs/stack5.md).
 
 | # | Change | Files | Default | Same output | Before -> after |
 |---|---|---|---|---|---|

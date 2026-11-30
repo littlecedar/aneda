@@ -26,7 +26,7 @@ requests #4, #5 and #6, merged upstream on 2026-11-16.
 | PR #40, the `unit()` sampler fix | upstream's diff at `8eac8b1`; carried as `picom-pr40-unit-interval.patch` (clamp the uniform sample below 1, use `log1p`, so the Gumbel noise stays finite) |
 | GLP steering, per-request log records, build and launch contract, `altar1` target dropped | Little Cedar Group, 2026-11-23 to 2026-11-29 |
 
-Everything in `ds41f-4xgx10-switchless/` outside those deltas is upstream's, and
+Everything in `aneda/` outside those deltas is upstream's, and
 `CHANGES.md` is the upstream change log. Upstream's MIT `LICENSE` and `NOTICE` are
 unchanged and cover our changes too; our additions are under the same licence. No
 model weights are in the repository.
@@ -81,9 +81,9 @@ That doc is the reference when a figure here and a receipt disagree.
 
 ## Build and run
 
-The build contract lives in the registry, not in this tree: the engine directory
-keeps upstream's `ds41f-4xgx10-switchless` name, and the image is built from
-upstream's commit plus the registry's patch series.
+The build contract lives in the registry, not in this tree: the engine directory is
+`aneda/` (the fork's own name; upstream called it `ds41f-4xgx10-switchless`), and the
+image is built from upstream's commit plus the registry's patch series.
 
 1. Build on a GB10 node. The engine compiles `sm_121a` and nothing else, so an x86
    host produces binaries the fleet cannot run. From a checkout of
@@ -114,7 +114,7 @@ upstream's commit plus the registry's patch series.
    it with `GET /v1/models` (both names listed), one request per name, and a
    `event=stats` line from each side showing `reqs_stock` and `reqs_steered`.
    The engine's own bench and build instructions are in
-   [`ds41f-4xgx10-switchless/README.md`](ds41f-4xgx10-switchless/README.md); the
+   [`aneda/README.md`](aneda/README.md); the
    per-commit history is in [`CHANGES.md`](CHANGES.md).
 
 ## Out of scope

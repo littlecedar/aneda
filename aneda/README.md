@@ -1,4 +1,4 @@
-# ds41f-4xgx10-switchless
+# aneda
 
 One configuration of [dsgx10](../README.md). It was developed as **dsgb10**, and that name stays on its binaries (`dsgb10_rank`), on its files on the boxes (`/data/dsgb10`, `~/dsgb10`) and on the service. Commands below run from this directory.
 
