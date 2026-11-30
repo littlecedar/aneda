@@ -624,6 +624,13 @@ the design, steps B1 and B2).
   else, with turns (below), the slot of the request whose turn comes last. The state of the session that
   held it goes to the store: its pages and an end snapshot, as a switch of the one live session did.
   Every command pins the slots' sessions in the store.
+- **Mixed slots.** `--big-slots B` with `0 < B < --slots` gives slots `[0, B)` the whole `--max-ctx`
+  and the others `--small-ctx` positions, `--small-ctx` defaulting to `max_ctx / kUnitMul` (0: that
+  default; 131,072 under a 1,048,576 window). A big slot is `max_ctx / small_ctx` units of the small
+  slots' size end to end, so the kernels' slot strides stay uniform, and `--small-ctx` is accepted, and
+  unused, when every slot is big. `--slots 16 --big-slots 4 --small-ctx 262144` is 4 slots at
+  1,048,576 and 12 at 262,144: ~6.6 GiB of state at 933 MB and 240 MB a slot. A `--small-ctx` outside
+  `0..--max-ctx` fails at startup.
 - **Prefill first.** A request that comes while others decode pauses them at their next step, through
   the control word, if it can have a slot. It is prefilled whole and sends its first token; then it
   decodes with them. A request for a session in flight waits for that request's end, as before.
