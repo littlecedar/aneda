@@ -64,12 +64,12 @@ These are the rules the fork is maintained by, not slogans. They decide what shi
 | Reply ceiling | 32,768 `max_tokens`, both the default and the hard cap; a larger request is clamped, never refused. This is dsfront's own default, passed by the launcher and not overridden by the recipe (`ANEDA_MAX_TOKENS` raises it) | dsfront `--max-tokens` |
 | Endpoint | `POST /v1/chat/completions` and `/v1/models` on port 8000; keyless by default, `ANEDA_AUTH=1` enables a generated key and dsfront's `--api-key-file` | contract |
 | Served names | `deepseek-ai/DeepSeek-V4.1-Flash-1017` (stock, listed first) and `deepseek-ai/DeepSeek-V4.1-Flash-1017-Weightless` (steered) | contract |
-| Image | `ghcr.io/littlecedar/aneda@sha256:a22c0b4d8a769415acbc380050f3e6427deb60a46403661541f84c2e8c941f5e` | pinned 2026-11-29 |
-| Version | 2.0.0; the version file is `recipes/ds4/aneda.version` in the registry, passed to the build as `ANEDA_VERSION` | contract |
-| Ladder | 93 / 101 / 111 / 131 / 140 aggregate decode t/s at concurrency 1 / 2 / 5 / 10 / 16 | measured 2026-11-29, four GB10 nodes |
-| TTR | about 41 s, container start to `front.listen` | measured 2026-11-29, four GB10 nodes |
-| BFCL tools leg | 88.2 % (1,094 of 1,240) | measured 2026-11-29, four GB10 nodes |
-| Needles | 3/3 at 131,072 and 3/3 at 524,288 | measured 2026-11-29, four GB10 nodes |
+| Image | `ghcr.io/littlecedar/aneda@sha256:a4913a6e8a504b8c2a52fcbbe0ad5e902d2bee981dc1845869ae21fca77742b7` | pinned 2026-11-30 |
+| Version | 2.0.1; the version file is `recipes/ds4/aneda.version` in the registry, passed to the build as `ANEDA_VERSION` | contract |
+| Ladder | 93 / 101 / 111 / 131 / 140 aggregate decode t/s at concurrency 1 / 2 / 5 / 10 / 16 | measured 2026-11-29 on 2.0.0, four GB10 nodes |
+| TTR | about 41 s, container start to `front.listen` | measured 2026-11-29 on 2.0.0, four GB10 nodes |
+| BFCL tools leg | 88.2 % (1,094 of 1,240) | measured 2026-11-30 on 2.0.1, four GB10 nodes |
+| Needles | 3/3 at 131,072 and 3/3 at 524,288 | measured 2026-11-30 on 2.0.1, four GB10 nodes |
 
 The C1-C10 cells and the C16 cell are separate boots in one declared quartet window,
 7 runs per cell (C10 5 in the baseline boot), so the row is a window, not a single
