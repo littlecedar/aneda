@@ -111,10 +111,18 @@ static_assert(sizeof(StepIn) % 4 == 0, "StepIn is copied word by word");
 // slot = *counter % kInSlots of ring -> dev, feedback tokens resolved from fb, ++*counter.
 void step_in(const StepIn* ring, uint32_t* counter, const int32_t* fb, StepIn* dev, cudaStream_t s);
 
-// GLP steering (model/glp.h): every one of row r's four hc copies loses alpha * (h . d) d, d unit-norm and
+// GLP steering (model/glp.h, docs/glp.md): every one of row r's four hc copies loses alpha * (h . d) d, d unit-norm and
 // the same for all four (the reference's, so the mean is projected too). steer == nullptr: every row of the
 // launch is steered (a prefill chunk, one request). fp32 dot and product, one bf16 rounding; in place.
 void steer_rows(bf16* x, const bf16* dir, float alpha, int R, const int32_t* steer, cudaStream_t s);
+
+// Spec 3's hc_fold_pre_engram dose (model/glp.h): h = mean over row r's four copies; every copy then loses
+// alpha * (h . d) d with that one dot product. The mean shifts by exactly that term. Same flags, in place.
+void steer_rows_mean(bf16* x, const bf16* dir, float alpha, int R, const int32_t* steer, cudaStream_t s);
+
+// Spec 3's companion site: one row of an output writer (the attention o_proj write, [R][kDim]) loses
+// alpha * (h . d) d. Same flags, fp32 dot and product, one bf16 rounding; in place.
+void steer_write(bf16* y, const bf16* dir, float alpha, int R, const int32_t* steer, cudaStream_t s);
 
 // ---- sampling (sample.cu) ----
 constexpr int kTopLogprobs = 20;  // top logprobs per row, at most

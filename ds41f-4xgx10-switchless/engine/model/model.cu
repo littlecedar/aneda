@@ -857,8 +857,13 @@ void Model::Impl::attention(int L, int R, int ctx, bool dumps, bool sub_in, Sink
   }
   l2pf(4, L, R);
   join(sa);
-  if (wide_ar() && R >= ar_bulk_min(1)) {  // bulk all-reduce + the separate kernels (same bits)
+  // spec 3's companion writer (model/glp.h): the attention o_proj write loses the same component before
+  // the fold. It needs the all-reduced write, so a steered v3 layer takes the bulk chain even when the
+  // step is small; that chain is bit-identical to allreduce_hc (ops.h).
+  const bool steer_w = steer_on(L) && glp.spec == model::glp::kSpecV3;
+  if ((wide_ar() && R >= ar_bulk_min(1)) || steer_w) {  // bulk all-reduce + the separate kernels (same bits)
     comm::allreduce_bulk_bf16(ch, part, sub, (size_t)R * kDim, st);
+    if (steer_w) ops::steer_write(sub, glp_dev + (size_t)L * kDim, glp.alpha, R, in_d->steer, st);
     attn::hc_post(U(sub), U(x), a_post, a_comb, R, U(mid), st);
     attn::hc_pre(U(mid), a_pre, R, nullptr, U(yraw), nullptr, st);
   } else {
@@ -1457,10 +1462,14 @@ void Model::Impl::forward_rows(int R, int ctx, uint32_t flags, Sink* sink, int p
     if (fresh) attn::hc_pre(U(x), pm[L & 1], R, nullptr, U(yraw), nullptr, st);
     attention(L, R, ctx, dumps, sub_in, sink, pos0);
     ffn(L, R, dumps, sink, pos0);
-    // GLP steering (docs/glp.md): the fold is in x now. Steer the four copies, then let the next layer's
-    // collapse (and the head's) see the steered stream, with the mix the fold used.
+    // GLP steering (docs/glp.md): the fold is in x now. Spec 1 steers each copy with its own dot; spec 3
+    // projects the mean and subtracts it from every copy. Then the next layer's collapse (and the head's)
+    // sees the steered stream, with the mix the fold used.
     if (steer_on(L)) {
-      ops::steer_rows(x, glp_dev + (size_t)L * kDim, glp.alpha, R, in_d->steer, st);
+      if (glp.spec == model::glp::kSpecV3)  // the mean over copies, broadcast to all four
+        ops::steer_rows_mean(x, glp_dev + (size_t)L * kDim, glp.alpha, R, in_d->steer, st);
+      else
+        ops::steer_rows(x, glp_dev + (size_t)L * kDim, glp.alpha, R, in_d->steer, st);
       attn::hc_pre(U(x), pm[(L + 1) & 1], R, nullptr, U(yraw), nullptr, st);
     }
   }

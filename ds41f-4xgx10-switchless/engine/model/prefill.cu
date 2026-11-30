@@ -508,6 +508,8 @@ void Model::Impl::attention_p(int L, int a, int M, const std::vector<std::pair<i
     for (int k = 0; k < kRanks; ++k)
       if (k != rank) wob(k, p.oqa + (size_t)k * Q * kOPart, p.osa + (size_t)k * Q * (kOPart / 32));
     dsk::sum4_bf16_p(p.part, (size_t)Q * kDim, (size_t)n * kDim, p.sub, st);
+    if (steer_on(L) && glp.spec == model::glp::kSpecV3)  // the companion o_proj writer, before the fold
+      ops::steer_write(p.sub, glp_dev + (size_t)L * kDim, glp.alpha, n, nullptr, st);
     boundary_p(n, p.sub, p.x, p.a_post, p.a_comb, p.a_pre, p.mid, L, 1, p.pm, p.f_post, p.f_comb);
   }
 }
@@ -584,7 +586,10 @@ void Model::Impl::ffn_p(int L, int M) {
   boundary_p(n, p.sub, p.mid, p.f_post, p.f_comb, p.pm, L + 1 < kLayers || steer ? p.x : nullptr, nL, 0, p.a_pre,
              p.a_post, p.a_comb);
   if (steer) {
-    ops::steer_rows(p.x, glp_dev + (size_t)L * kDim, glp.alpha, n, nullptr, st);
+    if (glp.spec == model::glp::kSpecV3)  // the mean over copies, broadcast to all four
+      ops::steer_rows_mean(p.x, glp_dev + (size_t)L * kDim, glp.alpha, n, nullptr, st);
+    else
+      ops::steer_rows(p.x, glp_dev + (size_t)L * kDim, glp.alpha, n, nullptr, st);
     // the next layer's input and the head's collapse are the stream's: take them again, steered
     boundary_p(n, nullptr, p.x, nullptr, nullptr, p.pm, nullptr, nL, 0, p.a_pre, p.a_post, p.a_comb);
   }

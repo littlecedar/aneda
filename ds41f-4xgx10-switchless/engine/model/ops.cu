@@ -282,6 +282,57 @@ void steer_rows(bf16* x, const bf16* dir, float alpha, int R, const int32_t* ste
   CUDA_CHECK(cudaGetLastError());
 }
 
+// Spec 3's fold dose (model/glp.h): one dot product from the mean over the four copies, subtracted from
+// every copy. The mean is accumulated in fp32 in copy order; x_in may be x (the dot reads before the writes).
+__global__ void k_steer_rows_mean(const bf16* x_in, const bf16* dir, float alpha, bf16* x, const int32_t* steer) {
+  __shared__ float red[32];
+  const int r = blockIdx.x;
+  if (steer && steer[r] == 0) return;
+  const size_t base = (size_t)r * kHcDim;
+  float dot = 0.f;
+  for (int i = threadIdx.x; i < kDim; i += blockDim.x) {
+    float m = 0.f;
+    for (int c = 0; c < kHc; ++c) m += __bfloat162float(x_in[base + (size_t)c * kDim + i]);
+    dot = fmaf(m / kHc, __bfloat162float(dir[i]), dot);
+  }
+  dot = block_sum(dot, red);
+  for (int c = 0; c < kHc; ++c) {
+    const size_t o = base + (size_t)c * kDim;
+    for (int i = threadIdx.x; i < kDim; i += blockDim.x) {
+      const float h = __bfloat162float(x_in[o + i]);
+      x[o + i] = __float2bfloat16(h - alpha * dot * __bfloat162float(dir[i]));
+    }
+  }
+}
+
+void steer_rows_mean(bf16* x, const bf16* dir, float alpha, int R, const int32_t* steer, cudaStream_t s) {
+  if (R <= 0) return;
+  k_steer_rows_mean<<<R, 256, 0, s>>>(x, dir, alpha, x, steer);
+  CUDA_CHECK(cudaGetLastError());
+}
+
+// Spec 3's companion writer (model/glp.h): the same row projection on one [R][kDim] output write.
+__global__ void k_steer_write(const bf16* y_in, const bf16* dir, float alpha, bf16* y, const int32_t* steer) {
+  __shared__ float red[32];
+  const int r = blockIdx.x;
+  if (steer && steer[r] == 0) return;
+  const size_t base = (size_t)r * kDim;
+  float dot = 0.f;
+  for (int i = threadIdx.x; i < kDim; i += blockDim.x)
+    dot = fmaf(__bfloat162float(y_in[base + i]), __bfloat162float(dir[i]), dot);
+  dot = block_sum(dot, red);
+  for (int i = threadIdx.x; i < kDim; i += blockDim.x) {
+    const float h = __bfloat162float(y_in[base + i]);
+    y[base + i] = __float2bfloat16(h - alpha * dot * __bfloat162float(dir[i]));
+  }
+}
+
+void steer_write(bf16* y, const bf16* dir, float alpha, int R, const int32_t* steer, cudaStream_t s) {
+  if (R <= 0) return;
+  k_steer_write<<<R, 256, 0, s>>>(y, dir, alpha, y, steer);
+  CUDA_CHECK(cudaGetLastError());
+}
+
 void wait_seq(const uint64_t* flag, const uint64_t* seq, cudaStream_t s) {
   k_wait_seq<<<1, 1, 0, s>>>(flag, seq);
   CUDA_CHECK(cudaGetLastError());

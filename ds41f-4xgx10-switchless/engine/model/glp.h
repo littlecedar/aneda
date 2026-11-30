@@ -7,10 +7,13 @@
 // boot rather than served unsteered or steered at another site. It mirrors the reference reader,
 // vllm/models/deepseek_v4_1/glp.py in christopherowen/spark-ds41f.
 //
-// The vector applies at residual_stream_post_layer: layer N's write folded into the hyper-connection
-// streams, before layer N+1 reads Engram. direction.N is applied after layer N (no offset), for
-// 1 <= N < num_layers; direction.0 cannot be expressed. Every hc copy is projected with the same
-// direction, so their mean — the quantity the direction was derived on — is projected too.
+// Two spec versions, selected by the file's own glp.spec_version:
+// - 1, residual_stream_post_layer: layer N's write folded into the hyper-connection streams, after layer
+//   N. Each hc copy is projected with its own dot product, so the mean is projected too.
+// - 3, hc_fold_pre_engram: the fold consuming layer N's FFN write, before Engram injection. The dose is
+//   the projection of the mean over copies, broadcast to every copy, AND the layer's attention output
+//   writer is armed with the same stack and alpha (spec: a fold-only reader under-doses and must refuse).
+// direction.N is applied at layer N (no offset), for 1 <= N < num_layers; direction.0 cannot be expressed.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -24,15 +27,23 @@
 
 namespace model::glp {
 
-// The spec version and hook this reader implements; another value is a file for a different runtime.
-constexpr int kSpecVersion = 1;
+// The spec versions and hooks this reader implements; another value is a file for a different runtime.
+constexpr int kSpecV1 = 1;
+constexpr int kSpecV3 = 3;
 constexpr const char* kHookPoint = "residual_stream_post_layer";
+constexpr const char* kHookFold = "hc_fold_pre_engram";
+// The card's calibrated ladder ends at 4.0; v1's post-layer residual site was exported at 0.75 and never
+// carried a dose above 1.
+constexpr float kAlphaMaxV1 = 1.f;
+constexpr float kAlphaMaxV3 = 4.f;
 // A direction's norm may differ from 1 by float32 export rounding, no more.
 constexpr double kUnitNormTolerance = 1e-3;
 
 struct Glp {
   int layers = 0;          // the model's layer count the file was checked against
   int dim = 0;             // hidden size
+  int spec = kSpecV1;      // the file's glp.spec_version (1 or 3): selects the apply site and alpha bound
+  bool writer_armed = false;  // spec 3: the attention o_proj writer carries the same stack and alpha
   float alpha = 0.f;       // the projection's strength
   uint64_t mask = 0;       // bit L set: layer L is steered (64 bits: kLayers is 40)
   std::vector<float> dir;  // [layers][dim]; an unsteered layer's row is zero
@@ -229,9 +240,19 @@ inline std::vector<int> parse_layer_list(const std::string& text) {
 
 }  // namespace detail
 
+// The spec-scoped dose bound: v1 [0, 1], v3 [0, 4]. Non-finite values fail the comparisons, so NaN and
+// infinities are refused too; nothing is clamped.
+inline void validate_alpha(float alpha, int spec) {
+  const float hi = spec == kSpecV3 ? kAlphaMaxV3 : kAlphaMaxV1;
+  if (!(alpha >= 0.f && alpha <= hi))
+    throw std::runtime_error("GLP alpha " + std::to_string(alpha) + " is outside 0.." + std::to_string(hi) +
+                             " for spec " + std::to_string(spec));
+}
+
 // The file's directions, checked against the model it will steer. Throws std::runtime_error naming the
-// refusal; the caller stops the boot.
-inline Glp read(const std::string& path, int num_layers, int hidden_size) {
+// refusal; the caller stops the boot. arm_attn_writer is the runtime's capability: a v3 file needs the
+// attention output writer armed beside the fold, so a fold-only caller must pass false and is refused.
+inline Glp read(const std::string& path, int num_layers, int hidden_size, bool arm_attn_writer = true) {
   detail::Gguf g = detail::read_gguf(path);
   const auto need_str = [&](const char* key) -> std::string {
     const detail::Value* v = g.find(key);
@@ -250,15 +271,28 @@ inline Glp read(const std::string& path, int num_layers, int hidden_size) {
   } else {
     throw std::runtime_error(path + ": no glp.mode (an absent mode means 'add')");
   }
-  if (need_int("glp.spec_version") != kSpecVersion)
-    throw std::runtime_error(path + ": glp.spec_version is not " + std::to_string(kSpecVersion) + " (rank 1, no alpha scaling keys)");
+  const int64_t spec = need_int("glp.spec_version");
+  if (spec != kSpecV1 && spec != kSpecV3)
+    throw std::runtime_error(path + ": glp.spec_version is " + std::to_string(spec) + "; this runtime implements 1 and 3");
   if (g.find("glp.rank") && need_int("glp.rank") != 1) throw std::runtime_error(path + ": glp.rank is not 1");
-  if (need_str("glp.hook_point") != kHookPoint)
-    throw std::runtime_error(path + ": glp.hook_point is not " + std::string(kHookPoint) + "; this runtime applies at that site only");
+  const std::string hook = need_str("glp.hook_point");
+  if (spec == kSpecV1) {
+    if (hook != kHookPoint)
+      throw std::runtime_error(path + ": glp.hook_point is " + hook + "; a spec-1 file applies at " + std::string(kHookPoint) + " only");
+  } else {
+    if (hook != kHookFold)
+      throw std::runtime_error(path + ": glp.hook_point is " + hook + "; a spec-3 file applies at " + std::string(kHookFold) + " only");
+    if (!arm_attn_writer)
+      throw std::runtime_error(path + ": " + std::string(kHookFold) + " needs the attention o_proj writer armed with the same stack; a fold-only reader under-doses");
+    if (g.find("glp.dir_scales") || g.find("glp.layer_scales"))
+      throw std::runtime_error(path + ": glp.dir_scales/glp.layer_scales are not implemented by this runtime");
+  }
 
   Glp out;
   out.layers = num_layers;
   out.dim = hidden_size;
+  out.spec = (int)spec;
+  out.writer_armed = spec == kSpecV3;
   out.dir.assign((size_t)num_layers * (size_t)hidden_size, 0.f);
   std::vector<int> layers;
   for (const detail::TensorInfo& t : g.tensors) {
@@ -296,11 +330,15 @@ inline Glp read(const std::string& path, int num_layers, int hidden_size) {
     if (detail::parse_layer_list(declared->str) != layers)
       throw std::runtime_error(path + ": glp.layer_ids_zero_based disagrees with the direction tensors; re-export the file");
   }
+  const detail::Value* a = g.find("glp.alpha_default");
+  if (!a && spec == kSpecV3)
+    throw std::runtime_error(path + ": a spec-3 file must carry glp.alpha_default; the fold dose is calibrated, never implied");
   out.alpha = 0.75f;
-  if (const detail::Value* a = g.find("glp.alpha_default")) {
+  if (a) {
     if (a->kind != 6 || !std::isfinite((double)a->f)) throw std::runtime_error(path + ": glp.alpha_default is not a finite float");
     out.alpha = (float)a->f;
   }
+  validate_alpha(out.alpha, out.spec);
   return out;
 }
 
@@ -327,10 +365,26 @@ inline void steer_row_ref(float* h, const float* d, float alpha, int dim) {
   for (int c = 0; c < dim; ++c) h[c] -= k * d[c];
 }
 
+// Spec 3's fold arithmetic on the host, x = [copies][dim] row-major: h <- mean_c(x), then every copy loses
+// alpha * (h . d) d. The mean shifts by exactly that term; alpha == 0 is the identity.
+inline void steer_copies_mean_ref(float* x, const float* d, float alpha, int dim, int copies) {
+  std::vector<float> mean((size_t)dim, 0.f);
+  for (int c = 0; c < dim; ++c) {
+    for (int k = 0; k < copies; ++k) mean[(size_t)c] += x[(size_t)k * dim + c];
+    mean[(size_t)c] /= (float)copies;
+  }
+  float s = 0.f;
+  for (int c = 0; c < dim; ++c) s = std::fma(mean[(size_t)c], d[c], s);
+  const float k = alpha * s;
+  for (int kc = 0; kc < copies; ++kc)
+    for (int c = 0; c < dim; ++c) x[(size_t)kc * dim + c] -= k * d[c];
+}
+
 // One line for the start-up log: what was loaded, or that nothing was.
 inline std::string describe(const Glp& g) {
   if (!g.any()) return "none";
-  std::string s = std::to_string(__builtin_popcountll(g.mask)) + " directions, layers";
+  std::string s = "spec " + std::to_string(g.spec) + (g.writer_armed ? " (fold + attn writer)" : "") + ", " +
+                  std::to_string(__builtin_popcountll(g.mask)) + " directions, layers";
   for (int L = 0; L < g.layers; ++L)
     if (g.steered(L)) s += " " + std::to_string(L);
   s += ", alpha " + std::to_string(g.alpha) + ", dim " + std::to_string(g.dim);

@@ -60,7 +60,7 @@ void meta_f32(Buf& f, const char* k, float v) {
 // negative control is one argument away.
 std::vector<uint8_t> build(int n_dirs, int dim, const std::string& mode, int64_t spec, int64_t rank,
                            const std::string& hook, const std::string& layer_list, float norm_scale,
-                           bool trailing, bool width_off) {
+                           bool trailing, bool width_off, float alpha_default = 0.75f) {
   Buf f;
   f.b.insert(f.b.end(), {'G', 'G', 'U', 'F'});
   f.put<uint32_t>(3);
@@ -72,7 +72,7 @@ std::vector<uint8_t> build(int n_dirs, int dim, const std::string& mode, int64_t
   meta_int(f, "glp.rank", rank);
   meta_str(f, "glp.hook_point", hook);
   meta_str(f, "glp.layer_ids_zero_based", layer_list);
-  meta_f32(f, "glp.alpha_default", 0.75f);
+  meta_f32(f, "glp.alpha_default", alpha_default);
   // A second pass would be needed for alignment, so fix the tensor offsets after the header is written:
   // every tensor is dim floats, offsets are relative to the aligned data base.
   std::vector<std::pair<std::string, uint64_t>> tensors;
@@ -110,11 +110,12 @@ std::string write_tmp(const std::vector<uint8_t>& bytes, const char* tag) {
   return path;
 }
 
-bool refuses(const std::vector<uint8_t>& bytes, const char* tag, int num_layers, int dim, std::string* why = nullptr) {
+bool refuses(const std::vector<uint8_t>& bytes, const char* tag, int num_layers, int dim, std::string* why = nullptr,
+             bool arm_writer = true) {
   const std::string path = write_tmp(bytes, tag);
   if (path.empty()) return false;
   try {
-    (void)model::glp::read(path, num_layers, dim);
+    (void)model::glp::read(path, num_layers, dim, arm_writer);
   } catch (const std::exception& e) {
     if (why) *why = e.what();
     std::remove(path.c_str());
@@ -181,6 +182,93 @@ int main(int argc, char** argv) {
   check(refuses(build(3, dim, "project", 1, 1, "residual_stream_post_layer", list, 1.f, true, false), "trail", layers, dim),
         "refuse: bytes past the last tensor");
 
+  // Spec 3, hc_fold_pre_engram: the version, the sites, and the capability gate. A fold-only reader (one
+  // that cannot arm the companion attention writer) must refuse the file rather than under-dose it.
+  {
+    const std::string path =
+        write_tmp(build(3, dim, "project", 3, 1, "hc_fold_pre_engram", list, 1.f, false, false, 3.5f), "v3");
+    const model::glp::Glp g = model::glp::read(path, layers, dim);
+    check(g.spec == 3 && g.writer_armed, "v3: spec 3, fold + attn writer armed");
+    check(g.mask == 0b1110ull && g.steered(1) && g.steered(3) && !g.steered(0), "v3: layers 1..3, not 0");
+    check(g.alpha == 3.5f, "v3: alpha_default 3.5");
+    std::string why;
+    check(refuses(build(3, dim, "project", 3, 1, "hc_fold_pre_engram", list, 1.f, false, false, 3.5f), "v3fold",
+                  layers, dim, &why, false),
+          "v3: a fold-only reader refuses");
+    check(why.find("writer") != std::string::npos, "v3: the fold-only refusal names the writer");
+    std::remove(path.c_str());
+  }
+  check(refuses(build(3, dim, "project", 3, 1, "residual_stream_post_layer", list, 1.f, false, false, 3.5f), "v3hook",
+                layers, dim),
+        "refuse: spec 3 with a residual hook");
+  check(refuses(build(3, dim, "project", 1, 1, "hc_fold_pre_engram", list, 1.f, false, false), "v1hook", layers, dim),
+        "refuse: spec 1 with the fold hook");
+  check(refuses(build(3, dim, "project", 3, 1, "hc_fold_pre_engram", list, 1.f, false, false, 4.5f), "v3a", layers, dim),
+        "refuse: spec 3 alpha 4.5");
+  check(refuses(build(3, dim, "project", 3, 1, "hc_fold_pre_engram", list, 1.f, false, false, -0.1f), "v3neg", layers, dim),
+        "refuse: spec 3 alpha negative");
+  check(refuses(build(3, dim, "project", 3, 1, "hc_fold_pre_engram", list, 1.f, false, false, NAN), "v3nan", layers, dim),
+        "refuse: spec 3 alpha NaN");
+  check(refuses(build(3, dim, "project", 1, 1, "residual_stream_post_layer", list, 1.f, false, false, 1.5f), "v1a",
+                layers, dim),
+        "refuse: spec 1 alpha 1.5");
+  {
+    const std::string path =
+        write_tmp(build(3, dim, "project", 3, 1, "hc_fold_pre_engram", list, 1.f, false, false, 4.f), "v3a4");
+    const model::glp::Glp g = model::glp::read(path, layers, dim);
+    check(g.alpha == 4.f, "v3: alpha 4.0 accepted");
+    std::remove(path.c_str());
+  }
+
+  // The override bound is spec-scoped and refuses, never clamps.
+  {
+    const auto ok = [](float a, int s) {
+      try {
+        model::glp::validate_alpha(a, s);
+        return true;
+      } catch (const std::exception&) {
+        return false;
+      }
+    };
+    check(ok(1.f, 1) && !ok(1.01f, 1) && ok(0.f, 1), "alpha bound: v1 0..1");
+    check(ok(4.f, 3) && !ok(4.01f, 3) && !ok(-0.1f, 3) && !ok(NAN, 3), "alpha bound: v3 0..4, negative and NaN refused");
+  }
+
+  // Spec 3's fold arithmetic: the dot is taken from the mean over copies and every copy loses the same
+  // term, so the mean shifts by exactly alpha * (mean . d) d; alpha = 0 is bit-exact identity.
+  {
+    const int copies = 4, n = 64;
+    std::vector<float> x((size_t)copies * n), x0, d((size_t)n), mean0((size_t)n), mean1((size_t)n);
+    double s = 0.0;
+    for (int c = 0; c < n; ++c) d[(size_t)c] = 1.f + 0.07f * (float)c;
+    for (float& v : d) s += (double)v * v;
+    for (float& v : d) v = (float)(v / std::sqrt(s));
+    for (int c = 0; c < copies; ++c)
+      for (int i = 0; i < n; ++i) x[(size_t)c * n + i] = bf16_round(std::sin(0.31f * (float)(c * n + i)) * 3.f);
+    x0 = x;
+    model::glp::steer_copies_mean_ref(x.data(), d.data(), 0.f, n, copies);
+    check(std::memcmp(x.data(), x0.data(), sizeof(float) * x.size()) == 0, "v3 fold: alpha 0 bit-exact identity");
+    for (int i = 0; i < n; ++i) {
+      for (int c = 0; c < copies; ++c) mean0[(size_t)i] += x0[(size_t)c * n + i];
+      mean0[(size_t)i] /= copies;
+    }
+    model::glp::steer_copies_mean_ref(x.data(), d.data(), 0.7f, n, copies);
+    double dot = 0.0;
+    for (int i = 0; i < n; ++i) {
+      for (int c = 0; c < copies; ++c) mean1[(size_t)i] += x[(size_t)c * n + i];
+      mean1[(size_t)i] /= copies;
+      dot += (double)mean0[(size_t)i] * d[(size_t)i];
+    }
+    double worst = 0.0;
+    for (int i = 0; i < n; ++i) {
+      worst = std::max(worst, std::fabs((double)(mean1[(size_t)i] - mean0[(size_t)i]) + 0.7 * dot * d[(size_t)i]));
+      for (int c = 0; c < copies; ++c)
+        worst = std::max(worst, std::fabs((double)(x[(size_t)c * n + i] - x0[(size_t)c * n + i]) -
+                                          (double)(mean1[(size_t)i] - mean0[(size_t)i])));
+    }
+    check(worst < 1e-5, "v3 fold: mean shifts by the projection and every copy by the same term");
+  }
+
   // The projection: alpha = 0 is exactly the identity on a bf16 stream; alpha > 0 removes (1 - alpha) of
   // the component along d and leaves the rest.
   {
@@ -208,8 +296,14 @@ int main(int argc, char** argv) {
   if (argc > 1) {
     try {
       const model::glp::Glp g = model::glp::read(argv[1], 40, 5120);
-      check(g.mask == 0xfffffffffeull, "real file: layers 1..39");
-      check(g.alpha == 0.75f, "real file: alpha 0.75");
+      if (g.spec == 3) {
+        check(g.mask == 0x3ffffff800ull, "real v3 file: layers 11..37");
+        check(g.alpha == 3.5f, "real v3 file: alpha 3.5");
+        check(g.writer_armed, "real v3 file: attn writer armed");
+      } else {
+        check(g.mask == 0xfffffffffeull, "real file: layers 1..39");
+        check(g.alpha == 0.75f, "real file: alpha 0.75");
+      }
       check(g.dim == 5120 && g.layers == 40, "real file: 40 layers, hidden 5120");
       std::vector<float> h((size_t)5120), h0((size_t)5120);
       for (int c = 0; c < 5120; ++c) h[(size_t)c] = h0[(size_t)c] = bf16_round(std::sin(0.001f * (float)c) * 4.f);

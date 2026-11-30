@@ -657,7 +657,7 @@ int main(int argc, char** argv) {
     try {
       model::glp::Glp g = model::glp::read(gp, model::kLayers, model::kDim);
       if (const char* av = getenv("WEIGHTLESS_STEER_ALPHA"); av && *av) g.alpha = (float)std::atof(av);
-      if (!(g.alpha >= 0.f && g.alpha <= 1.f)) die("main: WEIGHTLESS_STEER_ALPHA %g, not 0..1", (double)g.alpha);
+      model::glp::validate_alpha(g.alpha, g.spec);  // v1 0..1, v3 0..4; never clamped
       if (const char* lv = getenv("WEIGHTLESS_STEER_LAYERS"); lv && *lv) model::glp::restrict_layers(g, lv);
       m.set_glp(g);
       steer_ok = true;
