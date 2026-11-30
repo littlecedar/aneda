@@ -206,11 +206,15 @@ Model::Impl::Impl(int r, const Options& op) : rank(r), opt(op) {
   const int R = kMaxRows;
   if (opt.slots < 1 || opt.slots > kMaxSlots) die("model: %d session slots (1..%d)", opt.slots, kMaxSlots);
   nslots = opt.slots;
-  // big slots (Options::big_slots): kUnitMul units each, the small ones one unit of max_ctx / kUnitMul
+  // big slots (Options::big_slots): max_ctx / unit_ctx units each, the small ones one unit of unit_ctx
   const int nbig = opt.big_slots > 0 && opt.big_slots < nslots ? opt.big_slots : nslots;
-  const int mul = nbig < nslots ? kUnitMul : 1;
-  if (mul > 1 && opt.max_ctx % (2 * kUnitMul)) die("model: --max-ctx %d with big slots: a multiple of %d", opt.max_ctx, 2 * kUnitMul);
-  const int unit_ctx = opt.max_ctx / mul;
+  const int small = small_slot_ctx(opt.small_ctx, opt.max_ctx);  // the small slots' positions (0: max_ctx / kUnitMul)
+  if (small < 0) die("model: --small-ctx %d (0, or 1 to --max-ctx %d)", opt.small_ctx, opt.max_ctx);
+  if (nbig < nslots && small < 1) die("model: --max-ctx %d with big slots: the small slots need --small-ctx", opt.max_ctx);
+  const int mul = nbig < nslots ? (opt.max_ctx + small - 1) / small : 1;  // units in a big slot
+  if (mul > 1 && opt.small_ctx == 0 && opt.max_ctx % (2 * kUnitMul))
+    die("model: --max-ctx %d with big slots: a multiple of %d", opt.max_ctx, 2 * kUnitMul);
+  const int unit_ctx = nbig < nslots ? small : opt.max_ctx;
   nunits = 0;
   for (int s = 0; s < nslots; ++s) {
     unit_of[s] = nunits;
@@ -225,7 +229,7 @@ Model::Impl::Impl(int r, const Options& op) : rank(r), opt(op) {
   }
   for (int L : {2, 8, 14, 20}) {
     KvSrc& k = kvs0[kv_slot(L)];
-    k.cap = unit_ctx / ratio_of(L) + 64;  // a big slot: kUnitMul of these end to end (>= max_ctx / ratio + 64)
+    k.cap = unit_ctx / ratio_of(L) + 64;  // a big slot: mul of these end to end (>= max_ctx / ratio + 64)
     k.ckv = dalloc<uint8_t>(nunits * k.ckv_stride());
     k.csc = dalloc<uint8_t>(nunits * k.csc_stride());
     k.ik = dalloc<uint8_t>(nunits * k.ik_stride());

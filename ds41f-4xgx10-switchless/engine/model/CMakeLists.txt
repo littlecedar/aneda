@@ -15,6 +15,10 @@ target_include_directories(spec_batch_test PRIVATE ${CMAKE_SOURCE_DIR})
 add_executable(glp_test tests/glp_test.cu)
 target_include_directories(glp_test PRIVATE ${CMAKE_SOURCE_DIR})
 
+# --small-ctx (config.h small_slot_ctx): the small slots' positions and their range; host only, no GPU
+add_executable(small_ctx_test tests/small_ctx_test.cu)
+target_include_directories(small_ctx_test PRIVATE ${CMAKE_SOURCE_DIR})
+
 # Profiling builds (-DDSGB10_NVTX=ON): NVTX ranges per turn, chunk, layer and part for nsys (model/nvtx.h),
 # and DSGB10_ROUTE_DUMP (model/prefill.cu). The ranges cost nothing without a profiler attached.
 option(DSGB10_NVTX "NVTX ranges in the model and the server, for nsys" OFF)

@@ -93,7 +93,8 @@
 //   positions); --exact makes every turn exact (the bit-level checks)
 //   --slots N: N session slots (docs/batching.md, B2): live sessions' states side by side, every step through
 //   the attention kernels' slot tables (serve: N requests decode together); --slot S: the golden modes run
-//   in slot S (the same bits in any slot)
+//   in slot S (the same bits in any slot); --big-slots B: slots [0, B) hold --max-ctx positions, the others
+//   --small-ctx (default --max-ctx / 8); --small-ctx is accepted, and unused, when every slot is a big one
 #include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
@@ -295,6 +296,7 @@ struct Args {
   int snap_every = 1024, small_rows = 8;
   int slots = 1, slot = 0;
   int big_slots = 0;  // --big-slots B: slots [0, B) hold --max-ctx, the others --max-ctx / 8 (model::Options::big_slots)  // session slots (model::Options::slots); the golden modes' slot
+  int small_ctx = 0;  // --small-ctx N: the others' positions (model::Options::small_ctx; 0: --max-ctx / 8)
   int bgraph_bodies = 0;      // DIAGNOSTICS (spec.cu, the batch graph): switch bodies to capture (0: kMaxRows)
   bool bgraph_noif = false;   // DIAGNOSTICS: the entries' accepts without if nodes
   bool bgraph_check = false;  // DIAGNOSTICS (B3 phase 2a): the one-session draft of every entry after the batch
@@ -387,6 +389,7 @@ Args parse(int argc, char** argv) {
     else if (s == "--snap-every") a.snap_every = std::atoi(val().c_str());
     else if (s == "--slots") a.slots = std::atoi(val().c_str());
     else if (s == "--big-slots") a.big_slots = std::atoi(val().c_str());
+    else if (s == "--small-ctx") a.small_ctx = std::atoi(val().c_str());
     else if (s == "--bgraph-bodies") a.bgraph_bodies = std::atoi(val().c_str());
     else if (s == "--bgraph-noif") a.bgraph_noif = true;
     else if (s == "--bgraph-check") a.bgraph_check = true;
@@ -485,6 +488,8 @@ Args parse(int argc, char** argv) {
   if (a.draft_head4 && a.draft_bf16) die("--draft-head4 or --draft-bf16");
   if (a.slots < 1 || a.slots > model::kMaxSlots || a.slot < 0 || a.slot >= a.slots)
     die("--slots %d --slot %d: 1 to %d slots, a slot below their number", a.slots, a.slot, model::kMaxSlots);
+  if (model::small_slot_ctx(a.small_ctx, a.max_ctx) < 0)
+    die("--small-ctx %d: 0, or 1 to --max-ctx %d positions", a.small_ctx, a.max_ctx);
   if (a.mode == "spectf") a.spec = true;
   if ((!a.tree_probe.empty() || a.tree_sib) && (a.mode != "spectf" || a.tree_probe.empty() || a.tree_sib < 0))
     die("--tree-probe FILE [--tree-sib N]: --mode spectf only");
@@ -592,6 +597,7 @@ int main(int argc, char** argv) {
   mo.tree_probe = !a.tree_probe.empty();
   mo.slots = a.slots;
   mo.big_slots = a.big_slots;
+  mo.small_ctx = a.small_ctx;
   mo.bgraph_bodies = a.bgraph_bodies, mo.bgraph_noif = a.bgraph_noif, mo.bgraph_check = a.bgraph_check;
   mo.l2pf = !a.no_l2pf;
   model::Model m(a.rank, mo);

@@ -156,7 +156,9 @@ struct Options {
                             // window rings, compressed caches, index keys, carries and draft windows), up to
                             // kMaxSlots; ~240 MB a slot at 262,144 positions
   int big_slots = 0;        // with 0 < big_slots < slots: slots [0, big_slots) cover max_ctx, the others
-                            // max_ctx / kUnitMul (slot_ctx); 0: every slot covers max_ctx
+                            // small_ctx (slot_ctx); 0: every slot covers max_ctx
+  int small_ctx = 0;        // the small slots' positions (slot_ctx); 0: max_ctx / kUnitMul. Unused, and
+                            // accepted, when every slot is a big one: one set of flags switches layouts
   int bgraph_bodies = 0;    // DIAGNOSTICS (spec.cu, 2026-10-13): the batch spec graph's switch bodies (0: kMaxRows)
   bool bgraph_noif = false; // DIAGNOSTICS: the entries' accepts at the top level, without if nodes
   bool bgraph_check = false;  // DIAGNOSTICS (B3 phase 2a): after the batch step's draft pass over the entries, every

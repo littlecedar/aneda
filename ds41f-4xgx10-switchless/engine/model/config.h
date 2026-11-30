@@ -37,6 +37,11 @@ constexpr int kMaxSpecEnts = 8;
 // units, the server's slots stay logical: cancel bits, Cmd::live).
 constexpr int kMaxUnits = 64;
 constexpr int kUnitMul = 8;
+// --small-ctx (Options::small_ctx): the small slots' positions; 0 is max_ctx / kUnitMul. -1 when the value
+// is outside 0..max_ctx (the parser and the model's constructor reject it).
+constexpr int small_slot_ctx(int small_ctx, int max_ctx) {
+  return small_ctx < 0 || small_ctx > max_ctx ? -1 : small_ctx > 0 ? small_ctx : max_ctx / kUnitMul;
+}
 
 // attention, per rank
 constexpr int kQLora = 1280, kQaPart = kQLora / kRanks;  // wq_a: 320 rows per rank
