@@ -80,6 +80,7 @@
 #include "model/nvtx.h"
 #include "common/frontend_protocol.h"
 #include "common/keepfile.h"
+#include "inflight.h"
 
 namespace srv {
 namespace {
@@ -1347,16 +1348,12 @@ class Server {
   uint64_t st_reqs_[2] = {0, 0};  // [stock, steered]
   uint64_t st_in_ = 0, st_out_ = 0, st_verified_ = 0, st_accepted_ = 0;
   uint64_t st_reused_ = 0;  // of st_in_: the prompt tokens the sessions' KV already held (Flight::q)
-  double st_busy_ = 0;      // request-seconds in flight over the interval
-  double st_gauge_t_ = 0;   // the last gauge event
-  int st_gauge_ = 0;        // requests in flight now
+  srv::InflightGauge st_g_;  // the interval's request-seconds in flight (stats_tick)
   engram::StoreStats st_es_;  // the Engram store's counters at the last tick (the line's are per interval)
   // A request admitted (+1) or finished (-1): the interval's time-weighted mean in flight (stats_tick).
   void stats_gauge(double t, int delta) {
     if (!(o_.stats_every > 0)) return;
-    if (st_gauge_t_ > 0) st_busy_ += double(st_gauge_) * (t - st_gauge_t_);
-    st_gauge_t_ = t;
-    st_gauge_ += delta;
+    st_g_.event(t, delta);
   }
   void stats_note(const Flight& f) {
     if (!(o_.stats_every > 0)) return;
@@ -1371,7 +1368,7 @@ class Server {
     const double t = now_s();
     if (st_since_ == 0) {
       st_since_ = t;
-      st_gauge_t_ = t;
+      st_g_.restart(t);
       return;
     }
     if (t - st_since_ < o_.stats_every) return;
@@ -1388,8 +1385,7 @@ class Server {
     const double window = t - st_since_;
     const double kv_hit = st_in_ ? double(st_reused_) / double(st_in_) : 0.0;
     const double draft = st_verified_ ? double(st_accepted_) / double(st_verified_) : 0.0;
-    stats_gauge(t, 0);  // close the in-flight integral to now
-    const double inflight = window > 0 ? st_busy_ / window : 0.0;
+    const double inflight = st_g_.mean(st_since_, t);  // the interval's mean, and the next interval starts
     lg::line(m_.rank(), lg::kInfo, "stats",
              "t=%.0f rank=%d tok_out=%llu tok_in=%llu kv_util=%.3f kv_hit=%.3f draft_accept=%.3f "
              "queue=%zu engram_hit=%.3f engram_used=%.3f reqs_stock=%llu reqs_steered=%llu inflight=%.2f window_s=%.3f",
@@ -1410,7 +1406,6 @@ class Server {
     }
     std::fflush(stdout);
     st_since_ = t;
-    st_busy_ = 0;
     st_reqs_[0] = st_reqs_[1] = st_in_ = st_out_ = st_verified_ = st_accepted_ = st_reused_ = 0;
   }
 
